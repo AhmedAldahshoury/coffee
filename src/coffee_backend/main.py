@@ -77,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         default_response_class=ORJSONResponse,
         lifespan=lifespan,
     )
+    app.state.settings = resolved_settings
 
     if resolved_settings.enable_request_id_middleware:
         app.add_middleware(RequestIDMiddleware)

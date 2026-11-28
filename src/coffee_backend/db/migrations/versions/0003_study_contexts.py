@@ -5,7 +5,7 @@ Revises: 0002_method_profiles
 Create Date: 2026-02-18
 """
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import sqlalchemy as sa
 from alembic import op
@@ -25,16 +25,31 @@ def _default_variant(method_id: str) -> str:
 
 
 def _build_study_key(
-    user_id: str,
+    user_id: UUID,
     method_id: str,
     variant_id: str,
-    bean_id: str | None,
-    equipment_id: str | None,
+    bean_id: UUID | None,
+    equipment_id: UUID | None,
 ) -> str:
     return (
         f"u:{user_id}|m:{method_id}|v:{variant_id}|"
         f"b:{bean_id or 'none'}|e:{equipment_id or 'none'}"
     )
+
+
+def _study_key_fields(study_key: str) -> dict[str, str]:
+    if "|" in study_key:
+        return dict(field.split(":", 1) for field in study_key.split("|"))
+
+    # Older releases stored alternating field names and values separated by colons.
+    names_and_values = iter(study_key.split(":"))
+    return dict(zip(names_and_values, names_and_values, strict=True))
+
+
+def _optional_uuid(value: str | None) -> UUID | None:
+    if value is None or value == "none":
+        return None
+    return UUID(value)
 
 
 def upgrade() -> None:
@@ -81,129 +96,98 @@ def upgrade() -> None:
     )
 
     op.add_column("suggestions", sa.Column("study_context_id", sa.Uuid(), nullable=True))
-    op.create_index(
-        op.f("ix_suggestions_study_context_id"), "suggestions", ["study_context_id"], unique=False
-    )
-    op.create_foreign_key(
-        "fk_suggestions_study_context_id",
-        "suggestions",
-        "study_contexts",
-        ["study_context_id"],
-        ["id"],
-        ondelete="CASCADE",
-    )
 
     connection = op.get_bind()
+    brew_rows = sa.table(
+        "brews",
+        sa.column("id", sa.Uuid()),
+        sa.column("method", sa.String()),
+        sa.column("variant_id", sa.String()),
+    )
+    suggestion_rows = sa.table(
+        "suggestions",
+        sa.column("id", sa.Uuid()),
+        sa.column("user_id", sa.Uuid()),
+        sa.column("study_key", sa.String()),
+        sa.column("study_context_id", sa.Uuid()),
+    )
+    context_rows = sa.table(
+        "study_contexts",
+        sa.column("id", sa.Uuid()),
+        sa.column("user_id", sa.Uuid()),
+        sa.column("method_id", sa.String()),
+        sa.column("variant_id", sa.String()),
+        sa.column("bean_id", sa.Uuid()),
+        sa.column("equipment_id", sa.Uuid()),
+        sa.column("study_key", sa.String()),
+    )
 
-    brews = connection.execute(sa.text("SELECT id, method FROM brews")).fetchall()
+    brews = connection.execute(sa.select(brew_rows.c.id, brew_rows.c.method)).all()
     for brew in brews:
         connection.execute(
-            sa.text("UPDATE brews SET variant_id = :variant_id WHERE id = :brew_id"),
-            {"variant_id": _default_variant(brew.method), "brew_id": brew.id},
+            brew_rows.update()
+            .where(brew_rows.c.id == brew.id)
+            .values(variant_id=_default_variant(brew.method))
         )
 
-    suggestions = connection.execute(sa.text("""
-            SELECT id, user_id, study_key
-            FROM suggestions
-            """)).fetchall()
-
+    suggestions = connection.execute(
+        sa.select(suggestion_rows.c.id, suggestion_rows.c.user_id, suggestion_rows.c.study_key)
+    ).all()
     for suggestion in suggestions:
-        raw = suggestion.study_key
-        parsed: dict[str, str | None] = {
-            "method_id": None,
-            "variant_id": None,
-            "bean_id": None,
-            "equipment_id": None,
-        }
-
-        if "|" in raw:
-            parts = dict(item.split(":", 1) for item in raw.split("|"))
-            parsed["method_id"] = parts.get("m")
-            parsed["variant_id"] = parts.get("v")
-            parsed["bean_id"] = parts.get("b")
-            parsed["equipment_id"] = parts.get("e")
-        else:
-            parts = dict(item.split(":", 1) for item in raw.split(":"))
-            parsed["method_id"] = parts.get("m")
-            parsed["bean_id"] = parts.get("b")
-            parsed["equipment_id"] = parts.get("e")
-
-        method_id = str(parsed["method_id"] or "aeropress")
-        variant_id = str(parsed["variant_id"] or _default_variant(method_id))
-        bean_id = None if parsed["bean_id"] in {None, "none"} else parsed["bean_id"]
-        equipment_id = None if parsed["equipment_id"] in {None, "none"} else parsed["equipment_id"]
-
+        fields = _study_key_fields(suggestion.study_key)
+        method_id = fields["m"]
+        variant_id = fields.get("v") or _default_variant(method_id)
+        bean_id = _optional_uuid(fields.get("b"))
+        equipment_id = _optional_uuid(fields.get("e"))
         study_key = _build_study_key(
-            str(suggestion.user_id),
-            method_id,
-            variant_id,
-            bean_id,
-            equipment_id,
+            suggestion.user_id, method_id, variant_id, bean_id, equipment_id
         )
 
-        existing = connection.execute(
-            sa.text("SELECT id FROM study_contexts WHERE study_key = :study_key"),
-            {"study_key": study_key},
-        ).fetchone()
-
-        if existing is None:
+        context_id = connection.scalar(
+            sa.select(context_rows.c.id).where(context_rows.c.study_key == study_key)
+        )
+        if context_id is None:
             context_id = uuid4()
             connection.execute(
-                sa.text("""
-                    INSERT INTO study_contexts (
-                        id,
-                        user_id,
-                        method_id,
-                        variant_id,
-                        bean_id,
-                        equipment_id,
-                        study_key
-                    )
-                    VALUES (
-                        :id,
-                        :user_id,
-                        :method_id,
-                        :variant_id,
-                        :bean_id,
-                        :equipment_id,
-                        :study_key
-                    )
-                    """),
-                {
-                    "id": context_id,
-                    "user_id": suggestion.user_id,
-                    "method_id": method_id,
-                    "variant_id": variant_id,
-                    "bean_id": bean_id,
-                    "equipment_id": equipment_id,
-                    "study_key": study_key,
-                },
+                context_rows.insert().values(
+                    id=context_id,
+                    user_id=suggestion.user_id,
+                    method_id=method_id,
+                    variant_id=variant_id,
+                    bean_id=bean_id,
+                    equipment_id=equipment_id,
+                    study_key=study_key,
+                )
             )
-        else:
-            context_id = existing.id
 
+        # The original key identifies the Optuna study that owns this trial number.
         connection.execute(
-            sa.text("""
-                UPDATE suggestions
-                SET study_context_id = :study_context_id,
-                    study_key = :study_key
-                WHERE id = :suggestion_id
-                """),
-            {
-                "study_context_id": context_id,
-                "study_key": study_key,
-                "suggestion_id": suggestion.id,
-            },
+            suggestion_rows.update()
+            .where(suggestion_rows.c.id == suggestion.id)
+            .values(study_context_id=context_id)
         )
 
-    op.alter_column("brews", "variant_id", existing_type=sa.String(length=100), nullable=False)
-    op.alter_column("suggestions", "study_context_id", existing_type=sa.Uuid(), nullable=False)
+    with op.batch_alter_table("brews") as batch:
+        batch.alter_column("variant_id", existing_type=sa.String(length=100), nullable=False)
+    with op.batch_alter_table("suggestions") as batch:
+        batch.alter_column("study_context_id", existing_type=sa.Uuid(), nullable=False)
+        batch.create_foreign_key(
+            "fk_suggestions_study_context_id",
+            "study_contexts",
+            ["study_context_id"],
+            ["id"],
+            ondelete="CASCADE",
+        )
+        batch.create_index(
+            op.f("ix_suggestions_study_context_id"), ["study_context_id"], unique=False
+        )
 
 
 def downgrade() -> None:
-    op.drop_constraint("fk_suggestions_study_context_id", "suggestions", type_="foreignkey")
-    op.drop_index(op.f("ix_suggestions_study_context_id"), table_name="suggestions")
-    op.drop_column("suggestions", "study_context_id")
+    with op.batch_alter_table("suggestions") as batch:
+        batch.drop_constraint("fk_suggestions_study_context_id", type_="foreignkey")
+        batch.drop_index(op.f("ix_suggestions_study_context_id"))
+        batch.drop_column("study_context_id")
 
     op.drop_index(op.f("ix_study_contexts_study_key"), table_name="study_contexts")
     op.drop_index(op.f("ix_study_contexts_variant_id"), table_name="study_contexts")
@@ -211,4 +195,5 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_study_contexts_user_id"), table_name="study_contexts")
     op.drop_table("study_contexts")
 
-    op.drop_column("brews", "variant_id")
+    with op.batch_alter_table("brews") as batch:
+        batch.drop_column("variant_id")

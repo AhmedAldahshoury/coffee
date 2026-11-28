@@ -14,3 +14,21 @@ def test_cors_origins_parsing() -> None:
         "http://localhost:3000",
         "https://coffee.example.com",
     ]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("", []),
+        (
+            "https://example.com, https://example.org",
+            ["https://example.com", "https://example.org"],
+        ),
+        ('["https://example.com"]', ["https://example.com"]),
+    ],
+)
+def test_cors_origins_from_dotenv(tmp_path, monkeypatch, value, expected) -> None:
+    monkeypatch.delenv("CORS_ALLOWED_ORIGINS", raising=False)
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(f"CORS_ALLOWED_ORIGINS={value}\n")
+    assert Settings(_env_file=dotenv).cors_allowed_origins == expected
