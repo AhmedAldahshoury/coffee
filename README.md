@@ -14,6 +14,11 @@ Production-grade backend platform for Coffee Optimiser with REST API, persistent
 - Analytics endpoints for best brews and score trend.
 
 ## Quickstart (Docker)
+
+Copy `.env.example` to `.env` and remove the SQLite `DATABASE_URL` line. Compose then uses its
+PostgreSQL service. If you supply a custom URL for the included PostgreSQL service, use the
+`postgres` hostname and credentials that match the Compose configuration.
+
 ```bash
 docker compose up --build
 ```
@@ -49,7 +54,16 @@ See `.env.example`:
 ### Database URL notes
 - **Local without Docker**: keep `DATABASE_URL=sqlite:///./coffee.db`.
 - **Local with Postgres on host**: use `postgresql+psycopg://coffee:coffee@localhost:5432/coffee`.
-- **Docker Compose**: service config overrides to `postgresql+psycopg://coffee:coffee@postgres:5432/coffee` automatically.
+- **Docker Compose**: with `DATABASE_URL` unset, service config defaults to
+  `postgresql+psycopg://coffee:coffee-dev-password@postgres:5432/coffee`.
+
+Coffee tracks migrations in `coffee_alembic_version`, while Optuna uses `alembic_version`.
+Running `alembic upgrade head` moves a recognised Coffee revision from the old version table
+and preserves the existing trial data. Back up existing databases before an upgrade. A database
+created directly from SQLAlchemy models has no Coffee revision history. For local development,
+choose a fresh SQLite file for Alembic and keep the original database available for export.
+Downgrading below `0004` drops actual-parameter snapshots, and downgrading below `0003` drops
+stored variant assignments and study contexts.
 
 ## Production deployment checklist
 - Set `APP_ENV=production`.
@@ -130,6 +144,10 @@ make lint
 make format
 make test
 ```
+
+Migration tests run on SQLite by default. Set `COFFEE_TEST_POSTGRES_URL` to a dedicated PostgreSQL 16
+test server and a role with permission to create temporary databases to run the same checks on
+PostgreSQL. CI supplies this server automatically.
 
 ### Pre-commit
 ```bash

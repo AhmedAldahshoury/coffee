@@ -12,7 +12,7 @@ from optuna.trial import create_trial
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from coffee_backend.core.config import get_settings
+from coffee_backend.core.config import Settings, get_settings
 from coffee_backend.core.exceptions import ConflictError, NotFoundError, ValidationError
 from coffee_backend.db.models.brew import Brew
 from coffee_backend.db.models.enums import BrewStatus
@@ -47,9 +47,9 @@ class OptimisationService:
     MIN_SCORE = 0.0
     MAX_SCORE = 10.0
 
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, settings: Settings | None = None):
         self.db = db
-        self.settings = get_settings()
+        self.settings = settings or get_settings()
         self.storage = optuna.storages.RDBStorage(
             url=self.settings.database_url,
             skip_compatibility_check=self.settings.optuna_skip_compatibility_check,

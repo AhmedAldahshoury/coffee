@@ -2,7 +2,7 @@ import logging
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from coffee_backend.api.deps import get_current_user
@@ -23,6 +23,12 @@ router = APIRouter(prefix="/optimisation", tags=["optimisation"])
 logger = logging.getLogger(__name__)
 
 
+def get_optimisation_service(
+    request: Request, db: Annotated[Session, Depends(get_db)]
+) -> OptimisationService:
+    return OptimisationService(db, settings=request.app.state.settings)
+
+
 @router.post("/studies", response_model=StudyContextRead)
 def create_study(
     payload: Annotated[
@@ -39,9 +45,8 @@ def create_study(
         ),
     ],
     user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[Session, Depends(get_db)],
+    service: Annotated[OptimisationService, Depends(get_optimisation_service)],
 ) -> StudyContextRead:
-    service = OptimisationService(db)
     study_context = service.ensure_study_context(user.id, payload)
     logger.info(
         "optimisation.study.requested",
@@ -73,13 +78,13 @@ def warm_start(
         ),
     ],
     user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[Session, Depends(get_db)],
+    service: Annotated[OptimisationService, Depends(get_optimisation_service)],
 ) -> WarmStartResponse:
     logger.info(
         "optimisation.warm_start.requested",
         extra={"user_id": str(user.id), "method_id": payload.method_id},
     )
-    return OptimisationService(db).warm_start(user.id, payload)
+    return service.warm_start(user.id, payload)
 
 
 @router.post("/suggest", response_model=SuggestionRead)
@@ -89,13 +94,13 @@ def suggest(
         Body(examples=[{"method_id": "aeropress", "variant_id": "aeropress_standard"}]),
     ],
     user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[Session, Depends(get_db)],
+    service: Annotated[OptimisationService, Depends(get_optimisation_service)],
 ):
     logger.info(
         "optimisation.suggest.requested",
         extra={"user_id": str(user.id), "method_id": payload.method_id},
     )
-    return OptimisationService(db).suggest(user.id, payload)
+    return service.suggest(user.id, payload)
 
 
 @router.post("/suggestions/{suggestion_id}/apply", response_model=SuggestionRead)
@@ -103,7 +108,7 @@ def apply_suggestion(
     suggestion_id: UUID,
     payload: ApplySuggestionRequest,
     user: Annotated[User, Depends(get_current_user)],
-    db: Annotated[Session, Depends(get_db)],
+    service: Annotated[OptimisationService, Depends(get_optimisation_service)],
 ):
     logger.info(
         "optimisation.apply.requested",
@@ -113,7 +118,7 @@ def apply_suggestion(
             "brew_id": str(payload.brew_id),
         },
     )
-    return OptimisationService(db).apply(
+    return service.apply(
         user.id,
         suggestion_id,
         payload.brew_id,
@@ -126,6 +131,6 @@ def apply_suggestion(
 def insights(
     study_key: Annotated[str, Query()],
     _: Annotated[User, Depends(get_current_user)],
-    db: Annotated[Session, Depends(get_db)],
+    service: Annotated[OptimisationService, Depends(get_optimisation_service)],
 ) -> OptimisationInsight:
-    return OptimisationService(db).insights(study_key)
+    return service.insights(study_key)

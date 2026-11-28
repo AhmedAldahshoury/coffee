@@ -1,7 +1,12 @@
 from datetime import datetime, timezone
 
+import optuna
+import pytest
 from fastapi.testclient import TestClient
+from typer.testing import CliRunner
 
+from coffee_backend.cli.app import app as cli_app
+from coffee_backend.cli.commands import optimise
 from coffee_backend.core.config import Settings
 from coffee_backend.main import create_app
 
@@ -200,6 +205,44 @@ def test_optimisation_study_persists_across_app_sessions(test_settings: Settings
 
     assert second_payload["study_key"] == first_payload["study_key"]
     assert second_payload["trial_number"] > first_payload["trial_number"]
+    study = optuna.load_study(
+        study_name=first_payload["study_key"], storage=test_settings.database_url
+    )
+    assert [trial.number for trial in study.trials] == [
+        first_payload["trial_number"],
+        second_payload["trial_number"],
+    ]
+
+
+def test_cli_uses_the_configured_api_study(
+    client: TestClient, test_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = auth_token(client, email="cli@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    context = {"method_id": "aeropress", "variant_id": "aeropress_standard"}
+    response = client.post("/api/v1/optimisation/suggest", headers=headers, json=context)
+    assert response.status_code == 200
+    suggestion = response.json()
+    brew_id = create_brew(client, token)
+    monkeypatch.setattr(optimise, "get_settings", lambda: test_settings)
+
+    result = CliRunner().invoke(
+        cli_app,
+        [
+            "optimise",
+            "apply",
+            suggestion["user_id"],
+            suggestion["id"],
+            brew_id,
+        ],
+    )
+
+    assert result.exit_code == 0, (result.output, result.exception)
+    study = optuna.load_study(
+        study_name=suggestion["study_key"], storage=test_settings.database_url
+    )
+    assert study.trials[0].state == optuna.trial.TrialState.COMPLETE
+    assert study.trials[0].value == 8.0
 
 
 def test_warm_start_is_idempotent(client: TestClient):
