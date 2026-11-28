@@ -98,6 +98,28 @@ curl -X POST http://localhost:8000/api/v1/brews \
 - `GET /api/v1/methods/{method_id}`: return full parameter schemas for all variants under a method.
 - `GET /api/v1/methods/{method_id}/{variant_id}`: return the full parameter schema for one variant.
 
+### Versioned AeroPress Standard recipes
+
+Request a suggestion with `POST /api/v1/optimisation/suggest` and
+`{"method_id":"aeropress","variant_id":"aeropress_standard"}`. The response includes
+`suggested_params` and the `profile_version` that produced them.
+
+- **Render** with `GET /api/v1/recipes/render`, the same method and variant, the version, and
+  `params` set to the suggestion parameters encoded as a JSON query value. The response includes
+  the resolved parameters and timer steps. Rendering fills missing fields from the selected
+  profile's defaults.
+- **Log** with `POST /api/v1/brews`. Use `method: "aeropress"`,
+  `variant_id: "aeropress_standard"`, the suggestion's `profile_version`, the full recipe as
+  `parameters`, and the actual `brewed_at` timestamp. A canonical recipe with no version uses
+  the latest profile. Pass the returned version to replay an older recipe.
+- **Legacy** AeroPress brew payloads still use fields such as `grind_size`, `water_temp`, and
+  `brew_time_sec`. They retain the submitted values and have a null `profile_version`.
+  Omitting the variant on the legacy path still selects `aeropress_inverted`. Select
+  `aeropress_standard` explicitly for new versioned writes.
+
+Create a new profile row when changing a published recipe schema. Keep the previous version
+available for existing brews and suggestions.
+
 ## CLI examples
 ```bash
 coffee db migrate

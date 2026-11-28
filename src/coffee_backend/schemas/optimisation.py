@@ -26,6 +26,9 @@ class SuggestionRead(TimestampedSchema):
     brew_id: UUID | None = None
     study_key: str
     trial_number: int
+    profile_version: int | None = Field(
+        default=None, ge=1, strict=True, description="Schema version of the suggested recipe."
+    )
     suggested_params: dict[str, object]
     actual_params: dict[str, object] | None = None
     status: str

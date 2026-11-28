@@ -3,12 +3,15 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from coffee_backend.core.exceptions import NotFoundError
+from coffee_backend.core.exceptions import NotFoundError, ValidationError
 from coffee_backend.db.models.brew import Brew
 from coffee_backend.db.models.enums import BrewStatus
 from coffee_backend.db.models.method_profile import MethodProfile
 from coffee_backend.schemas.brew import BrewCreate
+from coffee_backend.schemas.parameter_registry import METHOD_PARAMETER_REGISTRY
+from coffee_backend.services.method_profile_service import MethodProfileService
 from coffee_backend.services.parameter_validation import validate_method_parameters
+from coffee_backend.services.profile_parameters import validate_profile_parameters
 
 
 class BrewService:
@@ -35,8 +38,34 @@ class BrewService:
     def create_brew(
         self, user_id: str, payload: BrewCreate, import_hash: str | None = None
     ) -> Brew:
-        validate_method_parameters(payload.method, payload.parameters)
         brew_payload = payload.model_dump()
+        is_aeropress_standard = (
+            payload.method == "aeropress" and payload.variant_id == "aeropress_standard"
+        )
+        if payload.profile_version is not None and not is_aeropress_standard:
+            raise ValidationError(
+                "Versioned brew logging requires the AeroPress Standard variant",
+                code="unsupported_method_variant",
+            )
+        profile_version = None
+        if is_aeropress_standard:
+            profile = MethodProfileService(self.db).get_profile(
+                payload.method, "aeropress_standard", payload.profile_version
+            )
+            profile_fields = {str(spec["name"]) for spec in profile.parameters}
+            profile_only_fields = profile_fields - METHOD_PARAMETER_REGISTRY["aeropress"].keys()
+            # Keep accepting legacy fields when callers already supply the variant ID.
+            if (
+                payload.profile_version is not None
+                or profile_only_fields & payload.parameters.keys()
+            ):
+                brew_payload["parameters"] = validate_profile_parameters(
+                    profile, payload.parameters
+                )
+                profile_version = profile.schema_version
+        if profile_version is None:
+            validate_method_parameters(payload.method, payload.parameters)
+        brew_payload["profile_version"] = profile_version
         brew_payload["variant_id"] = self._resolve_variant_id(payload.method, payload.variant_id)
         brew_payload["status"] = BrewStatus(payload.status)
         brew = Brew(user_id=user_id, **brew_payload, import_hash=import_hash)

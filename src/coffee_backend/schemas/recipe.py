@@ -23,3 +23,8 @@ class RecipeRenderResponse(BaseModel):
     title: str
     equipment: list[str]
     steps: list[RecipeStep]
+
+
+class ProfileRecipeRenderResponse(RecipeRenderResponse):
+    profile_version: int
+    parameters: dict[str, object]

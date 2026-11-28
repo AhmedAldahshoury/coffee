@@ -274,15 +274,24 @@ class MethodProfileService:
             raise NotFoundError(f"Method '{method_id}' was not found")
         return profiles
 
-    def get_profile(self, method_id: str, variant_id: str) -> MethodProfile:
+    def get_profile(
+        self, method_id: str, variant_id: str, profile_version: int | None = None
+    ) -> MethodProfile:
         query: Select[tuple[MethodProfile]] = (
             select(MethodProfile)
             .where(MethodProfile.method_id == method_id)
             .where(MethodProfile.variant_id == variant_id)
             .order_by(MethodProfile.schema_version.desc())
         )
+        if profile_version is not None:
+            query = query.where(MethodProfile.schema_version == profile_version)
         profile = self.db.scalars(query).first()
         if profile is None:
+            if profile_version is not None:
+                raise NotFoundError(
+                    f"Version {profile_version} of '{method_id}/{variant_id}' was not found",
+                    code="method_profile_version_not_found",
+                )
             raise NotFoundError(f"Method variant '{method_id}/{variant_id}' was not found")
         return profile
 

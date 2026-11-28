@@ -10,7 +10,15 @@ from coffee_backend.core.exceptions import ValidationError
 from coffee_backend.db.models.recipe import Recipe
 from coffee_backend.db.models.user import User
 from coffee_backend.db.session import get_db
-from coffee_backend.schemas.recipe import RecipeCreate, RecipeRead, RecipeRenderResponse, RecipeStep
+from coffee_backend.schemas.recipe import (
+    ProfileRecipeRenderResponse,
+    RecipeCreate,
+    RecipeRead,
+    RecipeRenderResponse,
+    RecipeStep,
+)
+from coffee_backend.services.method_profile_service import MethodProfileService
+from coffee_backend.services.profile_parameters import validate_profile_parameters
 
 router = APIRouter(prefix="/recipes", tags=["recipes"])
 
@@ -59,7 +67,10 @@ def list_recipes(
 
 def _parse_recipe_params(raw: str | None, query_params: list[str] | None) -> dict[str, object]:
     if raw:
-        parsed = json.loads(raw)
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValidationError("params must be valid JSON", code="invalid_params") from exc
         if not isinstance(parsed, dict):
             raise ValidationError("params must be a JSON object", code="invalid_params")
         return parsed
@@ -139,10 +150,11 @@ def _render_aeropress(variant_id: str, params: dict[str, object]) -> RecipeRende
     )
 
 
-@router.get("/render", response_model=RecipeRenderResponse)
+@router.get("/render", response_model=ProfileRecipeRenderResponse | RecipeRenderResponse)
 def render_recipe(
     method_id: Annotated[str, Query()],
     variant_id: Annotated[str, Query()],
+    db: Annotated[Session, Depends(get_db)],
     params: Annotated[
         str | None,
         Query(
@@ -156,10 +168,24 @@ def render_recipe(
         list[str] | None,
         Query(description="Repeatable key=value params", examples=["water_g=220", "steep_s=75"]),
     ] = None,
+    profile_version: Annotated[int | None, Query(ge=1)] = None,
 ) -> RecipeRenderResponse:
     parsed_params = _parse_recipe_params(params, param)
     method = method_id.strip().lower()
 
+    if method == "aeropress" and variant_id == "aeropress_standard":
+        profile = MethodProfileService(db).get_profile(method, variant_id, profile_version)
+        parameters = validate_profile_parameters(profile, parsed_params, fill_defaults=True)
+        recipe = _render_aeropress(variant_id, parameters)
+        return ProfileRecipeRenderResponse(
+            **recipe.model_dump(), profile_version=profile.schema_version, parameters=parameters
+        )
+    unsupported_aeropress = method == "aeropress" and variant_id != "aeropress_inverted"
+    if profile_version is not None or unsupported_aeropress:
+        raise ValidationError(
+            "Unsupported variant for recipe rendering",
+            code="unsupported_method_variant",
+        )
     if method == "v60":
         return _render_v60(variant_id, parsed_params)
     if method == "aeropress":

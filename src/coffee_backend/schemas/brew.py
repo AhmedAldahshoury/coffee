@@ -13,6 +13,9 @@ class BrewCreate(BaseModel):
     equipment_id: UUID | None = None
     method: str
     variant_id: str | None = None
+    profile_version: int | None = Field(
+        default=None, ge=1, strict=True, description="Schema version of the brew method profile."
+    )
     parameters: dict[str, object] = Field(default_factory=dict)
     brewed_at: datetime
     score: float | None = None

@@ -21,11 +21,17 @@ def add_brew(
     score: float | None = typer.Option(None, "--score", help="Optional brew score"),
     status: str = typer.Option("ok", "--status", help="Brew status: ok or failed"),
     comments: str = typer.Option("", "--comments", help="Optional comments"),
+    variant_id: str | None = typer.Option(None, "--variant-id", help="Explicit method variant"),
+    profile_version: int | None = typer.Option(
+        None, "--profile-version", min=1, help="Recipe profile version for canonical parameters"
+    ),
 ) -> None:
     import json
 
     payload = BrewCreate(
         method=method,
+        variant_id=variant_id,
+        profile_version=profile_version,
         brewed_at=datetime.fromisoformat(brewed_at),
         parameters=json.loads(parameters_json),
         score=score,

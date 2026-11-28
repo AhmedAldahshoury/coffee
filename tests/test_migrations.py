@@ -76,18 +76,6 @@ def test_fresh_database_supports_feedback(migrated_url: str, migration_config: C
         login = client.post("/api/v1/auth/login", json=credentials)
         assert login.status_code == 200, login.text
         auth = {"Authorization": f"Bearer {login.json()['access_token']}"}
-        brew = client.post(
-            "/api/v1/brews",
-            headers=auth,
-            json={
-                "method": "aeropress",
-                "variant_id": "aeropress_standard",
-                "parameters": {"grind_size": 10, "water_temp": 90.0, "brew_time_sec": 120},
-                "brewed_at": datetime.now(timezone.utc).isoformat(),
-                "score": 8.0,
-            },
-        )
-        assert brew.status_code == 201, brew.text
         suggested = client.post(
             "/api/v1/optimisation/suggest",
             json={"method_id": "aeropress", "variant_id": "aeropress_standard"},
@@ -95,6 +83,22 @@ def test_fresh_database_supports_feedback(migrated_url: str, migration_config: C
         )
         assert suggested.status_code == 200, suggested.text
         suggestion = suggested.json()
+        assert suggestion["profile_version"] == 1
+        brew = client.post(
+            "/api/v1/brews",
+            headers=auth,
+            json={
+                "method": "aeropress",
+                "variant_id": "aeropress_standard",
+                "parameters": suggestion["suggested_params"],
+                "profile_version": suggestion["profile_version"],
+                "brewed_at": datetime.now(timezone.utc).isoformat(),
+                "score": 8.0,
+            },
+        )
+        assert brew.status_code == 201, brew.text
+        assert brew.json()["profile_version"] == suggestion["profile_version"]
+        assert brew.json()["parameters"] == suggestion["suggested_params"]
         applied = client.post(
             f"/api/v1/optimisation/suggestions/{suggestion['id']}/apply",
             json={"brew_id": brew.json()["id"]},
@@ -215,7 +219,10 @@ def test_upgrade_preserves_legacy_brews_and_trials(
             rows = connection.execute(sa.select(brews)).all()
             assert {row.id: row.status for row in rows} == {brew_id: "OK", failed_id: "FAILED"}
             assert all(
-                row.variant_id == "aeropress_standard" and row.parameters == params for row in rows
+                row.variant_id == "aeropress_standard"
+                and row.parameters == params
+                and row.profile_version is None
+                for row in rows
             )
             saved = connection.execute(sa.select(suggestions)).one()
             assert (saved.id, saved.brew_id, saved.suggested_params, saved.actual_params) == (
@@ -225,6 +232,7 @@ def test_upgrade_preserves_legacy_brews_and_trials(
                 None,
             )
             assert (saved.study_key, saved.trial_number) == (key, trial.number)
+            assert saved.profile_version is None
             context = connection.execute(sa.select(contexts)).one()
             assert (
                 saved.study_context_id,
