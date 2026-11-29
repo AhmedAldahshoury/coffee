@@ -19,6 +19,9 @@ Open `http://127.0.0.1:8000/` for the web app or `/docs` for the API reference. 
 
 For PostgreSQL 16 with Docker Compose, copy `.env.example` to `.env` and remove the example SQLite `DATABASE_URL` line. Then run `docker compose up --build`. The API waits for PostgreSQL, migrates the database, and serves the same UI on port 8000. Set a custom URL if needed. Use the `postgres` hostname and matching credentials for the included database.
 
+For a Synology NAS, use the [Container Manager setup](docs/synology.md). It includes persistent
+PostgreSQL storage and a gateway for DSM's HTTPS reverse proxy.
+
 ## Guided API workflow
 
 All paths below are relative to `/api/v1`. Private endpoints accept `Authorization: Bearer <access_token>`.
