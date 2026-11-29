@@ -1,37 +1,51 @@
-import hashlib
-import json
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from uuid import UUID
+from functools import cached_property
+from uuid import UUID, uuid4
 
 import optuna
-from optuna.importance import get_param_importances
-from optuna.trial import create_trial
-from sqlalchemy import desc, select
+from optuna.exceptions import StorageInternalError
+from optuna.importance import PedAnovaImportanceEvaluator, get_param_importances
+from optuna.trial import TrialState, create_trial
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from coffee_backend.core.config import Settings, get_settings
-from coffee_backend.core.exceptions import ConflictError, NotFoundError, ValidationError
+from coffee_backend.core.exceptions import (
+    ConflictError,
+    NotFoundError,
+    StorageUnavailableError,
+    ValidationError,
+)
+from coffee_backend.db.models.bean import Bean
 from coffee_backend.db.models.brew import Brew
 from coffee_backend.db.models.enums import BrewStatus
+from coffee_backend.db.models.equipment import Equipment
 from coffee_backend.db.models.method_profile import MethodProfile
 from coffee_backend.db.models.optuna_study import StudyContext, Suggestion
 from coffee_backend.schemas.optimisation import (
     OptimisationInsight,
     StudyRequest,
+    SubmitSuggestionRequest,
+    SuggestRequest,
     WarmStartRequest,
     WarmStartResponse,
+    WarmStartSkip,
 )
+from coffee_backend.services.method_profile_service import MethodProfileService
+from coffee_backend.services.optimisation_feedback import (
+    OBSERVATION_BREW_ATTR,
+    brew_already_observed,
+    feedback_fingerprint,
+    reconcile_feedback,
+)
+from coffee_backend.services.ownership import require_owned_reference
 from coffee_backend.services.profile_parameters import validate_profile_parameters
-
-
-@dataclass(frozen=True)
-class WarmStartCandidate:
-    dedupe_key: str
-    brew_id: UUID
-    parameters: dict[str, object]
-    score: float
+from coffee_backend.services.study_lock import lock_study
 
 
 @dataclass(frozen=True)
@@ -41,20 +55,40 @@ class CanonicalStudyContext:
     variant_id: str
     bean_id: UUID | None
     equipment_id: UUID | None
+    profile_version: int
 
 
 class OptimisationService:
     MIN_SCORE = 0.0
     MAX_SCORE = 10.0
+    STARTUP_TRIALS = 5
 
     def __init__(self, db: Session, settings: Settings | None = None):
         self.db = db
         self.settings = settings or get_settings()
-        self.storage = optuna.storages.RDBStorage(
-            url=self.settings.database_url,
-            skip_compatibility_check=self.settings.optuna_skip_compatibility_check,
-        )
         self.logger = logging.getLogger(__name__)
+
+    @cached_property
+    def storage(self) -> optuna.storages.RDBStorage:
+        # Optuna can create storage tables and stamp its schema on first use.
+        self.db.rollback()
+        try:
+            with lock_study(self.db, "storage-schema"):
+                return optuna.storages.RDBStorage(
+                    url=self.settings.database_url,
+                    skip_compatibility_check=self.settings.optuna_skip_compatibility_check,
+                )
+        except (OSError, RuntimeError, SQLAlchemyError, StorageInternalError) as exc:
+            self.logger.warning(
+                "optimisation.storage.unavailable", extra={"error": type(exc).__name__}
+            )
+            raise StorageUnavailableError() from exc
+
+    def close(self) -> None:
+        storage = self.__dict__.get("storage")
+        if storage is not None:
+            storage.remove_session()
+            storage.engine.dispose()
 
     def _resolve_variant_id(self, method_id: str, variant_id: str | None) -> str:
         method = method_id.strip().lower()
@@ -84,14 +118,24 @@ class OptimisationService:
         default_variant = next((p.variant_id for p in profiles if "default" in p.variant_id), None)
         return default_variant or profiles[0].variant_id
 
-    def _get_method_profile(self, method_id: str, variant_id: str) -> MethodProfile:
-        profile = self.db.scalar(
+    def _get_method_profile(
+        self, method_id: str, variant_id: str, profile_version: int | None = None
+    ) -> MethodProfile:
+        query = (
             select(MethodProfile)
             .where(MethodProfile.method_id == method_id)
             .where(MethodProfile.variant_id == variant_id)
             .order_by(MethodProfile.schema_version.desc())
         )
+        if profile_version is not None:
+            query = query.where(MethodProfile.schema_version == profile_version)
+        profile = self.db.scalar(query)
         if profile is None:
+            if profile_version is not None:
+                raise NotFoundError(
+                    f"Version {profile_version} of '{method_id}/{variant_id}' was not found",
+                    code="method_profile_version_not_found",
+                )
             raise ValidationError(
                 f"Unsupported method variant '{method_id}/{variant_id}'",
                 code="unsupported_method_variant",
@@ -101,80 +145,62 @@ class OptimisationService:
     def canonicalise_context(self, user_id: UUID, req: StudyRequest) -> CanonicalStudyContext:
         method_id = req.method_id.strip().lower()
         variant_id = self._resolve_variant_id(method_id, req.variant_id)
+        profile = self._get_method_profile(method_id, variant_id, req.profile_version)
+        require_owned_reference(self.db, Bean, user_id, req.bean_id)
+        require_owned_reference(self.db, Equipment, user_id, req.equipment_id)
         return CanonicalStudyContext(
             user_id=user_id,
             method_id=method_id,
             variant_id=variant_id,
             bean_id=req.bean_id,
             equipment_id=req.equipment_id,
+            profile_version=profile.schema_version,
         )
 
     def build_study_key(self, context: CanonicalStudyContext) -> str:
-        return (
+        key = (
             f"u:{context.user_id}|m:{context.method_id}|v:{context.variant_id}|"
             f"b:{context.bean_id or 'none'}|e:{context.equipment_id or 'none'}"
         )
+        return key if context.profile_version == 1 else f"{key}|p:{context.profile_version}"
+
+    def _sampler(self) -> optuna.samplers.TPESampler:
+        return optuna.samplers.TPESampler(n_startup_trials=self.STARTUP_TRIALS)
 
     def ensure_study_context(self, user_id: UUID, req: StudyRequest) -> StudyContext:
-        context = self.canonicalise_context(user_id, req)
-        study_key = self.build_study_key(context)
-        study_context = self.db.scalar(
-            select(StudyContext).where(StudyContext.study_key == study_key)
-        )
-        if study_context is None:
-            study_context = StudyContext(
-                user_id=context.user_id,
-                method_id=context.method_id,
-                variant_id=context.variant_id,
-                bean_id=context.bean_id,
-                equipment_id=context.equipment_id,
-                study_key=study_key,
-            )
-            self.db.add(study_context)
-            self.db.commit()
-            self.db.refresh(study_context)
+        return self._ensure_study_context(self.canonicalise_context(user_id, req))
 
-        sampler = optuna.samplers.TPESampler(seed=42, n_startup_trials=5)
-        optuna.create_study(
-            study_name=study_key,
-            storage=self.storage,
-            direction="maximize",
-            load_if_exists=True,
-            sampler=sampler,
-        )
+    def _ensure_study_context(self, context: CanonicalStudyContext) -> StudyContext:
+        study_key = self.build_study_key(context)
+        storage = self.storage
+        self.db.rollback()
+        with lock_study(self.db, study_key):
+            study_context = self.db.scalar(
+                select(StudyContext).where(StudyContext.study_key == study_key)
+            )
+            if study_context is None:
+                study_context = StudyContext(
+                    user_id=context.user_id,
+                    method_id=context.method_id,
+                    variant_id=context.variant_id,
+                    bean_id=context.bean_id,
+                    equipment_id=context.equipment_id,
+                    study_key=study_key,
+                    profile_version=context.profile_version,
+                )
+                self.db.add(study_context)
+                self.db.commit()
+                self.db.refresh(study_context)
+
+            optuna.create_study(
+                study_name=study_key,
+                storage=storage,
+                direction="maximize",
+                load_if_exists=True,
+                sampler=self._sampler(),
+            )
         self.logger.info("optimisation.study.ensured", extra={"study_key": study_key})
         return study_context
-
-    def _suggest_param_from_spec(self, trial: optuna.Trial, spec: dict[str, object]) -> object:
-        name = str(spec["name"])
-        ptype = str(spec["type"])
-        if ptype == "int":
-            step = int(spec.get("step") or 1)
-            return trial.suggest_int(name, int(spec["min"]), int(spec["max"]), step=step)
-        if ptype == "float":
-            step = spec.get("step")
-            if step is not None:
-                return trial.suggest_float(
-                    name,
-                    float(spec["min"]),
-                    float(spec["max"]),
-                    step=float(step),
-                )
-            return trial.suggest_float(name, float(spec["min"]), float(spec["max"]))
-        if ptype == "bool":
-            return trial.suggest_categorical(name, [True, False])
-        if ptype in {"enum", "categorical"}:
-            choices = spec.get("choices")
-            if not isinstance(choices, list) or not choices:
-                raise ValidationError(
-                    f"Parameter '{name}' enum/categorical requires non-empty choices",
-                    code="invalid_method_profile",
-                )
-            return trial.suggest_categorical(name, choices)
-        raise ValidationError(
-            f"Unsupported parameter type '{ptype}' for '{name}'",
-            code="invalid_method_profile",
-        )
 
     def _distributions_for_profile(
         self, profile: MethodProfile
@@ -213,135 +239,191 @@ class OptimisationService:
                 )
         return distributions
 
-    def _normalise_param_value(self, value: object) -> object:
-        if isinstance(value, dict):
-            return {str(k): self._normalise_param_value(v) for k, v in sorted(value.items())}
-        if isinstance(value, list):
-            return [self._normalise_param_value(v) for v in value]
-        return value
-
-    def _dedupe_key_for_brew(self, study_key: str, brew: Brew) -> str:
-        if brew.id is not None:
-            return f"brew:{brew.id}"
-        payload = {
-            "study_key": study_key,
-            "params": self._normalise_param_value(dict(brew.parameters)),
-            "brewed_at": brew.brewed_at.isoformat() if brew.brewed_at is not None else None,
-        }
-        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        return f"hash:{hashlib.sha256(encoded).hexdigest()}"
-
-    def _study_existing_warm_start_keys(self, study: optuna.Study) -> set[str]:
-        keys: set[str] = set()
-        for trial in study.get_trials(deepcopy=False):
-            attrs = trial.user_attrs or {}
-            key = attrs.get("warm_start_key")
-            if isinstance(key, str):
-                keys.add(key)
-        return keys
-
     def warm_start(self, user_id: UUID, req: WarmStartRequest) -> WarmStartResponse:
-        study_context = self.ensure_study_context(user_id, req)
-        study_key = study_context.study_key
-        profile = self._get_method_profile(study_context.method_id, study_context.variant_id)
+        context = self.canonicalise_context(user_id, req)
+        study_context = self._ensure_study_context(context)
+        context_id, study_key = study_context.id, study_context.study_key
+        profile = self._get_method_profile(
+            context.method_id, context.variant_id, context.profile_version
+        )
+        distributions = self._distributions_for_profile(profile)
+        self.db.rollback()
 
         query = (
             select(Brew)
-            .where(Brew.user_id == user_id)
-            .where(Brew.method == study_context.method_id)
-            .where(Brew.variant_id == study_context.variant_id)
-            .where(Brew.bean_id == study_context.bean_id)
-            .where(Brew.equipment_id == study_context.equipment_id)
-            .where(Brew.status == BrewStatus.OK)
-            .where(Brew.score.is_not(None))
-            .order_by(desc(Brew.brewed_at))
+            .where(
+                Brew.user_id == user_id,
+                Brew.method == context.method_id,
+                Brew.variant_id == context.variant_id,
+                Brew.bean_id == context.bean_id,
+                Brew.equipment_id == context.equipment_id,
+                Brew.status == BrewStatus.OK,
+                Brew.score.is_not(None),
+            )
+            .order_by(Brew.brewed_at.desc(), Brew.id)
+            .limit(req.limit or 100)
         )
-        if req.limit is not None:
-            query = query.limit(req.limit)
-
-        brews = list(self.db.scalars(query))
-        candidates: list[WarmStartCandidate] = []
-        for brew in brews:
-            params = validate_profile_parameters(profile, brew.parameters)
-            candidates.append(
-                WarmStartCandidate(
-                    dedupe_key=self._dedupe_key_for_brew(study_key, brew),
-                    brew_id=brew.id,
-                    parameters=params,
-                    score=float(brew.score),
-                )
-            )
-
-        study = optuna.load_study(study_name=study_key, storage=self.storage)
-        known_keys = self._study_existing_warm_start_keys(study)
+        skipped: list[WarmStartSkip] = []
         added = 0
+        with lock_study(self.db, study_key):
+            study = optuna.load_study(study_name=study_key, storage=self.storage)
+            trials = study.get_trials(deepcopy=False)
+            brews = list(self.db.scalars(query))
+            for brew in brews:
+                if brew_already_observed(self.db, context_id, brew.id, trials):
+                    skipped.append(WarmStartSkip(brew_id=brew.id, reason="already_observed"))
+                    continue
+                if brew.profile_version != context.profile_version:
+                    skipped.append(WarmStartSkip(brew_id=brew.id, reason="incompatible_profile"))
+                    continue
+                try:
+                    params = validate_profile_parameters(profile, brew.parameters)
+                    score = self._validate_score(brew.score)
+                except ValidationError as exc:
+                    skipped.append(WarmStartSkip(brew_id=brew.id, reason=exc.code))
+                    continue
 
-        for candidate in candidates:
-            if candidate.dedupe_key in known_keys:
-                continue
-            trial = create_trial(
-                params=candidate.parameters,
-                distributions=self._distributions_for_profile(profile),
-                value=candidate.score,
-                user_attrs={
-                    "warm_start": True,
-                    "warm_start_key": candidate.dedupe_key,
-                    "warm_start_brew_id": str(candidate.brew_id),
-                },
-            )
-            study.add_trial(trial)
-            known_keys.add(candidate.dedupe_key)
-            added += 1
+                study.add_trial(
+                    create_trial(
+                        params=params,
+                        distributions=distributions,
+                        value=score,
+                        user_attrs={OBSERVATION_BREW_ATTR: str(brew.id), "warm_start": True},
+                    )
+                )
+                added += 1
 
-        skipped = len(candidates) - added
         self.logger.info(
             "optimisation.warm_start.completed",
-            extra={
-                "study_key": study_key,
-                "scanned": len(candidates),
-                "added": added,
-                "skipped": skipped,
-            },
+            extra={"study_key": study_key, "scanned": len(brews), "added": added},
         )
-
         return WarmStartResponse(
             study_key=study_key,
-            scanned=len(candidates),
+            scanned=len(brews),
             added=added,
-            skipped=skipped,
+            skipped=len(skipped),
+            skip_reasons=skipped,
         )
+
+    def _has_recipe_history(self, study: optuna.Study) -> bool:
+        nonfailed = study.get_trials(
+            deepcopy=False,
+            states=(TrialState.WAITING, TrialState.RUNNING, TrialState.COMPLETE, TrialState.PRUNED),
+        )
+        if nonfailed:
+            return True
+        issued = self.db.scalar(
+            select(Suggestion.id).where(Suggestion.study_key == study.study_name).limit(1)
+        )
+        self.db.rollback()
+        return issued is not None
+
+    def _fail_unrecorded_trials(self, study: optuna.Study) -> None:
+        running = study.get_trials(deepcopy=False, states=(TrialState.RUNNING,))
+        if not running:
+            return
+        recorded = set(
+            self.db.scalars(
+                select(Suggestion.trial_number).where(
+                    Suggestion.study_key == study.study_name,
+                    Suggestion.trial_number.in_([trial.number for trial in running]),
+                )
+            )
+        )
+        self.db.rollback()
+        for trial in running:
+            if trial.number not in recorded:
+                study.tell(trial.number, state=TrialState.FAIL, skip_if_finished=True)
 
     def suggest(self, user_id: UUID, req: StudyRequest) -> Suggestion:
-        study_context = self.ensure_study_context(user_id, req)
-        study_key = study_context.study_key
-        profile = self._get_method_profile(study_context.method_id, study_context.variant_id)
+        request = SuggestRequest.model_validate(req.model_dump())
+        if request.repeat_brew_id is not None and request.locked_params:
+            raise ValidationError(
+                "Choose recipe locks or a repeat brew", code="invalid_recipe_choice"
+            )
 
-        study = optuna.load_study(study_name=study_key, storage=self.storage)
-        trial = study.ask()
-        params = {
-            str(spec["name"]): self._suggest_param_from_spec(trial, spec)
-            for spec in profile.parameters
-        }
-        params = validate_profile_parameters(profile, params)
+        repeat = None
+        if request.repeat_brew_id is not None:
+            repeat = self.db.scalar(
+                select(Brew).where(Brew.id == request.repeat_brew_id, Brew.user_id == user_id)
+            )
+            if repeat is None:
+                raise NotFoundError("Brew not found", code="brew_not_found")
+            if request.profile_version is None:
+                request.profile_version = repeat.profile_version
 
-        suggestion = Suggestion(
-            user_id=user_id,
-            study_context_id=study_context.id,
-            study_key=study_key,
-            trial_number=trial.number,
-            suggested_params=params,
-            profile_version=profile.schema_version,
-            actual_params=None,
-            status="issued",
+        context = self.canonicalise_context(user_id, request)
+        profile = self._get_method_profile(
+            context.method_id, context.variant_id, context.profile_version
         )
-        self.db.add(suggestion)
-        self.db.commit()
-        self.db.refresh(suggestion)
+        fixed_params: dict[str, object] = {}
+        if repeat is not None:
+            if (
+                repeat.status != BrewStatus.OK
+                or repeat.method != context.method_id
+                or repeat.variant_id != context.variant_id
+                or repeat.bean_id != context.bean_id
+                or repeat.equipment_id != context.equipment_id
+                or repeat.profile_version != context.profile_version
+            ):
+                raise ValidationError(
+                    "The saved recipe does not match this study context",
+                    code="repeat_context_mismatch",
+                )
+            fixed_params = validate_profile_parameters(profile, repeat.parameters)
+        elif request.locked_params:
+            candidate = validate_profile_parameters(
+                profile, request.locked_params, fill_defaults=True
+            )
+            fixed_params = {name: candidate[name] for name in request.locked_params}
+
+        study_context = self._ensure_study_context(context)
+        context_id, study_key = study_context.id, study_context.study_key
+        distributions = self._distributions_for_profile(profile)
+        baseline = (
+            validate_profile_parameters(profile, {}, fill_defaults=True)
+            if (context.method_id, context.variant_id) == ("aeropress", "aeropress_standard")
+            else {}
+        )
+        self.db.rollback()
+        with lock_study(self.db, study_key):
+            sampler = self._sampler()
+            study = optuna.load_study(study_name=study_key, storage=self.storage, sampler=sampler)
+            self._fail_unrecorded_trials(study)
+            if baseline and repeat is None and not self._has_recipe_history(study):
+                fixed_params = baseline | fixed_params
+            if fixed_params:
+                study.sampler = optuna.samplers.PartialFixedSampler(fixed_params, sampler)
+            try:
+                trial = study.ask(fixed_distributions=distributions)
+                params = validate_profile_parameters(profile, trial.params)
+                suggestion = Suggestion(
+                    user_id=user_id,
+                    study_context_id=context_id,
+                    study_key=study_key,
+                    trial_number=trial.number,
+                    suggested_params=params,
+                    profile_version=context.profile_version,
+                    status="issued",
+                )
+                self.db.add(suggestion)
+                self.db.commit()
+                self.db.refresh(suggestion)
+            except Exception:
+                self.db.rollback()
+                try:
+                    self._fail_unrecorded_trials(study)
+                except (SQLAlchemyError, StorageInternalError):
+                    self.logger.exception(
+                        "optimisation.suggestion.cleanup_pending", extra={"study_key": study_key}
+                    )
+                raise
+
         self.logger.info(
             "optimisation.suggestion.issued",
             extra={
                 "study_key": study_key,
-                "trial_number": trial.number,
+                "trial_number": suggestion.trial_number,
                 "suggestion_id": str(suggestion.id),
             },
         )
@@ -360,83 +442,237 @@ class OptimisationService:
             )
         return float(score)
 
-    def apply(
-        self, user_id: UUID, suggestion_id: UUID, brew_id: UUID, score: float | None, failed: bool
-    ) -> Suggestion:
+    def get_suggestion(self, user_id: UUID, suggestion_id: UUID) -> Suggestion:
         suggestion = self.db.scalar(
             select(Suggestion).where(Suggestion.id == suggestion_id, Suggestion.user_id == user_id)
         )
         if suggestion is None:
             raise NotFoundError("Suggestion not found", code="suggestion_not_found")
-        if suggestion.status == "applied":
+        return suggestion
+
+    @contextmanager
+    def _locked_suggestion(self, user_id: UUID, suggestion_id: UUID) -> Iterator[Suggestion]:
+        study_key = self.get_suggestion(user_id, suggestion_id).study_key
+        # Release the authentication/read connection while waiting for the study lock.
+        self.db.rollback()
+        # Storage initialisation uses its own lock, which shares the SQLite lock file.
+        _ = self.storage
+        with lock_study(self.db, study_key):
+            yield self.get_suggestion(user_id, suggestion_id)
+
+    def submit(
+        self, user_id: UUID, suggestion_id: UUID, payload: SubmitSuggestionRequest
+    ) -> Suggestion:
+        with self._locked_suggestion(user_id, suggestion_id) as suggestion:
+            profile = MethodProfileService(self.db).get_profile(
+                suggestion.method_id,
+                suggestion.variant_id,
+                payload.profile_version
+                or suggestion.profile_version
+                or suggestion.study_context.profile_version,
+            )
+            parameters = validate_profile_parameters(profile, payload.parameters)
+            brewed_at = payload.brewed_at.astimezone(timezone.utc)
+            fingerprint = feedback_fingerprint(
+                "submit",
+                {
+                    "parameters": {
+                        key: (
+                            int(value) if isinstance(value, float) and value.is_integer() else value
+                        )
+                        for key, value in parameters.items()
+                    },
+                    "brewed_at": brewed_at.isoformat(),
+                    "score": payload.score,
+                    "failed": payload.failed,
+                    "comments": payload.comments,
+                    "profile_version": profile.schema_version,
+                },
+            )
+            if suggestion.feedback_fingerprint is not None:
+                return self._replay(suggestion, fingerprint)
+            if suggestion.status == "applied":
+                raise ConflictError(
+                    "Suggestion was already applied",
+                    code="suggestion_already_applied",
+                )
+
+            brew = Brew(
+                id=uuid4(),
+                user_id=user_id,
+                bean_id=suggestion.bean_id,
+                equipment_id=suggestion.equipment_id,
+                method=suggestion.method_id,
+                variant_id=suggestion.variant_id,
+                profile_version=profile.schema_version,
+                parameters=parameters,
+                brewed_at=brewed_at,
+                comments=payload.comments,
+            )
+            return self._record_feedback(
+                suggestion, brew, payload.score, payload.failed, fingerprint
+            )
+
+    def apply(
+        self, user_id: UUID, suggestion_id: UUID, brew_id: UUID, score: float | None, failed: bool
+    ) -> Suggestion:
+        with self._locked_suggestion(user_id, suggestion_id) as suggestion:
+            if suggestion.status == "applied":
+                raise ConflictError(
+                    "Suggestion was already applied and cannot be applied again",
+                    code="suggestion_already_applied",
+                )
+
+            brew = self.db.scalar(select(Brew).where(Brew.id == brew_id, Brew.user_id == user_id))
+            if brew is None:
+                raise NotFoundError("Brew not found", code="brew_not_found")
+
+            brew_method = brew.method.value if hasattr(brew.method, "value") else str(brew.method)
+            if (
+                brew_method != suggestion.method_id
+                or brew.variant_id != suggestion.variant_id
+                or brew.bean_id != suggestion.bean_id
+                or brew.equipment_id != suggestion.equipment_id
+            ):
+                raise ValidationError(
+                    "Suggestion context does not match brew context. Ensure method, variant, "
+                    "bean, and equipment are identical.",
+                    code="suggestion_context_mismatch",
+                )
+
+            if score is not None:
+                self._validate_score(score)
+            fingerprint = feedback_fingerprint(
+                "apply", {"brew_id": str(brew_id), "score": score, "failed": failed}
+            )
+            if suggestion.feedback_fingerprint is not None:
+                return self._replay(suggestion, fingerprint)
+            return self._record_feedback(suggestion, brew, score, failed, fingerprint)
+
+    def _replay(self, suggestion: Suggestion, fingerprint: str) -> Suggestion:
+        if suggestion.feedback_fingerprint != fingerprint:
             raise ConflictError(
-                "Suggestion was already applied and cannot be applied again",
-                code="suggestion_already_applied",
+                "Suggestion already has a different feedback submission",
+                code="suggestion_feedback_conflict",
+            )
+        if suggestion.feedback_status == "pending":
+            return self._finish_feedback(suggestion)
+        return suggestion
+
+    def _record_feedback(
+        self,
+        suggestion: Suggestion,
+        brew: Brew,
+        score: float | None,
+        failed: bool,
+        fingerprint: str,
+    ) -> Suggestion:
+        objective = self._validate_score(
+            self.settings.failed_brew_score if failed else (brew.score if score is None else score)
+        )
+        pinned_version = suggestion.profile_version or suggestion.study_context.profile_version
+        kind = "ineligible"
+        if brew.profile_version == pinned_version:
+            profile = MethodProfileService(self.db).get_profile(
+                suggestion.method_id, suggestion.variant_id, pinned_version
+            )
+            validate_profile_parameters(profile, brew.parameters)
+            kind = "original" if brew.parameters == suggestion.suggested_params else "edited"
+
+        study = self._load_feedback_study(suggestion.study_key)
+        trials = study.get_trials(deepcopy=False)
+        original = next(
+            (trial for trial in trials if trial.number == suggestion.trial_number), None
+        )
+        if original is None:
+            raise NotFoundError("Suggestion trial not found", code="suggestion_trial_not_found")
+        if original.state != TrialState.RUNNING:
+            raise ConflictError("The original trial is already closed", code="trial_already_closed")
+        if brew_already_observed(self.db, suggestion.study_context_id, brew.id, trials):
+            raise ConflictError(
+                "Brew already has feedback in this study",
+                code="brew_already_observed",
             )
 
-        brew = self.db.scalar(select(Brew).where(Brew.id == brew_id, Brew.user_id == user_id))
-        if brew is None:
-            raise NotFoundError("Brew not found", code="brew_not_found")
+        brew.status = BrewStatus.FAILED if failed else BrewStatus.OK
+        brew.score = None if failed else objective
+        self.db.add(brew)
+        self.db.flush()
+        suggestion.brew_id = brew.id
+        suggestion.actual_params = dict(brew.parameters)
+        suggestion.feedback_status = "pending"
+        suggestion.feedback_fingerprint = fingerprint
+        suggestion.feedback_kind = kind
+        suggestion.feedback_objective = objective
+        self.db.commit()
+        return self._finish_feedback(suggestion)
 
-        brew_method = brew.method.value if hasattr(brew.method, "value") else str(brew.method)
-        if (
-            brew_method != suggestion.study_context.method_id
-            or brew.variant_id != suggestion.study_context.variant_id
-            or brew.bean_id != suggestion.study_context.bean_id
-            or brew.equipment_id != suggestion.study_context.equipment_id
-        ):
-            raise ValidationError(
-                "Suggestion context does not match brew context. Ensure method, variant, "
-                "bean, and equipment are identical.",
-                code="suggestion_context_mismatch",
-            )
-
+    def _load_feedback_study(self, study_key: str) -> optuna.Study:
         try:
-            study = optuna.load_study(study_name=suggestion.study_key, storage=self.storage)
+            return optuna.load_study(study_name=study_key, storage=self.storage)
         except KeyError as exc:
             raise NotFoundError("Study not found", code="study_not_found") from exc
+        except (StorageInternalError, SQLAlchemyError) as exc:
+            raise StorageUnavailableError() from exc
 
-        known_trial_numbers = {trial.number for trial in study.get_trials(deepcopy=False)}
-        if suggestion.trial_number not in known_trial_numbers:
-            raise NotFoundError(
-                "Suggestion trial not found",
-                code="suggestion_trial_not_found",
+    def _finish_feedback(self, suggestion: Suggestion) -> Suggestion:
+        suggestion_id, user_id = suggestion.id, suggestion.user_id
+        log_context = {
+            "suggestion_id": str(suggestion_id),
+            "brew_id": str(suggestion.brew_id),
+            "original_trial_number": suggestion.trial_number,
+        }
+        try:
+            study = self._load_feedback_study(suggestion.study_key)
+            distributions = {}
+            if suggestion.feedback_kind == "edited":
+                profile = MethodProfileService(self.db).get_profile(
+                    suggestion.method_id,
+                    suggestion.variant_id,
+                    suggestion.profile_version or suggestion.study_context.profile_version,
+                )
+                distributions = self._distributions_for_profile(profile)
+            credited = reconcile_feedback(study, suggestion, distributions)
+            suggestion.credited_trial_number = credited
+            suggestion.feedback_status = "scored" if credited is not None else "ineligible"
+            suggestion.status = "applied"
+            self.db.commit()
+        except Exception as exc:
+            self.db.rollback()
+            self.logger.warning(
+                "optimisation.feedback.pending", extra={**log_context, "error": type(exc).__name__}
             )
+            try:
+                return self.get_suggestion(user_id, suggestion_id)
+            except SQLAlchemyError as exc:
+                raise StorageUnavailableError() from exc
 
-        if failed:
-            objective = float(self.settings.failed_brew_score)
-            brew.status = BrewStatus.FAILED
-            brew.score = None
-        else:
-            candidate_value = score if score is not None else brew.score
-            objective = self._validate_score(candidate_value)
-            brew.status = BrewStatus.OK
-            brew.score = objective
-
-        study.tell(suggestion.trial_number, objective)
-
-        suggestion.brew_id = brew_id
-        suggestion.actual_params = dict(brew.parameters)
-        suggestion.status = "applied"
-        self.db.commit()
-        self.db.refresh(suggestion)
         self.logger.info(
-            "optimisation.suggestion.applied",
-            extra={
-                "study_key": suggestion.study_key,
-                "trial_number": suggestion.trial_number,
-                "suggestion_id": str(suggestion.id),
-                "brew_id": str(brew_id),
-                "objective": objective,
-                "failed": failed,
-            },
+            "optimisation.feedback.resolved",
+            extra={**log_context, "credited_trial_number": credited},
         )
         return suggestion
 
-    def insights(self, study_key: str) -> OptimisationInsight:
-        study = optuna.load_study(study_name=study_key, storage=self.storage)
-        completed = [t for t in study.get_trials(deepcopy=False) if t.value is not None]
-        importance = get_param_importances(study) if len(completed) >= 3 else {}
+    def insights(self, user_id: UUID, study_key: str) -> OptimisationInsight:
+        scope = self.db.scalar(
+            select(StudyContext.id).where(
+                StudyContext.study_key == study_key, StudyContext.user_id == user_id
+            )
+        )
+        if scope is None:
+            raise NotFoundError("Study not found", code="study_not_found")
+        try:
+            study = optuna.load_study(study_name=study_key, storage=self.storage)
+        except KeyError as exc:
+            raise NotFoundError("Study not found", code="study_not_found") from exc
+        completed = study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
+        importance = {}
+        diverse_scores = len({trial.value for trial in completed}) > 1
+        if len(completed) >= 3 and diverse_scores:
+            try:
+                importance = get_param_importances(study, evaluator=PedAnovaImportanceEvaluator())
+            except ValueError:
+                self.logger.info("optimisation.insights.insufficient_data")
         return OptimisationInsight(
             study_key=study_key,
             trial_count=len(completed),

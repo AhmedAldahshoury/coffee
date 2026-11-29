@@ -63,3 +63,13 @@ class ConflictError(APIError):
             status_code=HTTPStatus.CONFLICT,
             fields=fields,
         )
+
+
+class StorageUnavailableError(APIError):
+    def __init__(
+        self,
+        detail: str = "Optimisation storage is temporarily unavailable",
+        *,
+        code: str = "optimisation_storage_unavailable",
+    ):
+        super().__init__(detail, code=code, status_code=HTTPStatus.SERVICE_UNAVAILABLE)

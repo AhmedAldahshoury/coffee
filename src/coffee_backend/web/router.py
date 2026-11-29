@@ -1,0 +1,21 @@
+from pathlib import Path
+
+from fastapi import APIRouter
+from fastapi.responses import FileResponse
+
+WEB_ROOT = Path(__file__).parent
+ASSETS = WEB_ROOT / "assets"
+router = APIRouter(include_in_schema=False)
+
+
+@router.get("/")
+def brew_bench() -> FileResponse:
+    return FileResponse(
+        WEB_ROOT / "index.html",
+        headers={
+            "Content-Security-Policy": (
+                "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            ),
+            "Cache-Control": "no-cache",
+        },
+    )

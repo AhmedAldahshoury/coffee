@@ -1,15 +1,24 @@
 from datetime import datetime
+from typing import Literal
+from uuid import UUID
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from coffee_backend.core.exceptions import NotFoundError, ValidationError
+from coffee_backend.db.models.bean import Bean
 from coffee_backend.db.models.brew import Brew
 from coffee_backend.db.models.enums import BrewStatus
+from coffee_backend.db.models.equipment import Equipment
 from coffee_backend.db.models.method_profile import MethodProfile
+from coffee_backend.db.models.recipe import Recipe
 from coffee_backend.schemas.brew import BrewCreate
 from coffee_backend.schemas.parameter_registry import METHOD_PARAMETER_REGISTRY
-from coffee_backend.services.method_profile_service import MethodProfileService
+from coffee_backend.services.method_profile_service import (
+    PROFILE_RECIPE_VARIANTS,
+    MethodProfileService,
+)
+from coffee_backend.services.ownership import require_owned_reference
 from coffee_backend.services.parameter_validation import validate_method_parameters
 from coffee_backend.services.profile_parameters import validate_profile_parameters
 
@@ -36,28 +45,33 @@ class BrewService:
         return default_variant or profiles[0].variant_id
 
     def create_brew(
-        self, user_id: str, payload: BrewCreate, import_hash: str | None = None
+        self, user_id: UUID, payload: BrewCreate, import_hash: str | None = None
     ) -> Brew:
+        require_owned_reference(self.db, Bean, user_id, payload.bean_id)
+        require_owned_reference(self.db, Equipment, user_id, payload.equipment_id)
+        require_owned_reference(self.db, Recipe, user_id, payload.recipe_id)
+        if payload.score is not None and not 0.0 <= payload.score <= 10.0:
+            raise ValidationError("Brew score must be between 0 and 10", code="invalid_brew_score")
         brew_payload = payload.model_dump()
-        is_aeropress_standard = (
-            payload.method == "aeropress" and payload.variant_id == "aeropress_standard"
-        )
-        if payload.profile_version is not None and not is_aeropress_standard:
+        variant_id = self._resolve_variant_id(payload.method, payload.variant_id)
+        is_profile_variant = (payload.method, variant_id) in PROFILE_RECIPE_VARIANTS
+        if payload.profile_version is not None and not is_profile_variant:
             raise ValidationError(
-                "Versioned brew logging requires the AeroPress Standard variant",
+                "Unsupported method variant for versioned brew logging",
                 code="unsupported_method_variant",
             )
         profile_version = None
-        if is_aeropress_standard:
+        if is_profile_variant:
             profile = MethodProfileService(self.db).get_profile(
-                payload.method, "aeropress_standard", payload.profile_version
+                payload.method, variant_id, payload.profile_version
             )
             profile_fields = {str(spec["name"]) for spec in profile.parameters}
-            profile_only_fields = profile_fields - METHOD_PARAMETER_REGISTRY["aeropress"].keys()
+            legacy_fields = METHOD_PARAMETER_REGISTRY.get(payload.method)
             # Keep accepting legacy fields when callers already supply the variant ID.
             if (
                 payload.profile_version is not None
-                or profile_only_fields & payload.parameters.keys()
+                or legacy_fields is None
+                or (profile_fields - legacy_fields.keys()) & payload.parameters.keys()
             ):
                 brew_payload["parameters"] = validate_profile_parameters(
                     profile, payload.parameters
@@ -66,7 +80,7 @@ class BrewService:
         if profile_version is None:
             validate_method_parameters(payload.method, payload.parameters)
         brew_payload["profile_version"] = profile_version
-        brew_payload["variant_id"] = self._resolve_variant_id(payload.method, payload.variant_id)
+        brew_payload["variant_id"] = variant_id
         brew_payload["status"] = BrewStatus(payload.status)
         brew = Brew(user_id=user_id, **brew_payload, import_hash=import_hash)
         self.db.add(brew)
@@ -76,7 +90,7 @@ class BrewService:
 
     def list_brews(
         self,
-        user_id: str,
+        user_id: UUID,
         page: int | None = None,
         page_size: int | None = None,
         include_total: bool = False,
@@ -85,10 +99,23 @@ class BrewService:
         brewed_to: datetime | None = None,
         sort_by: str = "date",
         sort_order: str = "desc",
+        variant_id: str | None = None,
+        bean_id: UUID | Literal["none"] | None = None,
+        equipment_id: UUID | Literal["none"] | None = None,
     ) -> tuple[list[Brew], int | None]:
         filters = [Brew.user_id == user_id]
         if method is not None:
             filters.append(Brew.method == method)
+        if variant_id is not None:
+            filters.append(Brew.variant_id == variant_id)
+        if bean_id is not None:
+            value = None if bean_id == "none" else bean_id
+            require_owned_reference(self.db, Bean, user_id, value)
+            filters.append(Brew.bean_id == value)
+        if equipment_id is not None:
+            value = None if equipment_id == "none" else equipment_id
+            require_owned_reference(self.db, Equipment, user_id, value)
+            filters.append(Brew.equipment_id == value)
         if brewed_from is not None:
             filters.append(Brew.brewed_at >= brewed_from)
         if brewed_to is not None:
@@ -97,7 +124,9 @@ class BrewService:
         sort_column = Brew.brewed_at if sort_by == "date" else Brew.score
         order_clause = sort_column.asc() if sort_order == "asc" else sort_column.desc()
 
-        query = select(Brew).where(*filters).order_by(order_clause, Brew.created_at.desc())
+        if sort_by == "score":
+            order_clause = order_clause.nulls_last()
+        query = select(Brew).where(*filters).order_by(order_clause, Brew.created_at.desc(), Brew.id)
 
         total: int | None = None
         if include_total:
@@ -109,7 +138,7 @@ class BrewService:
 
         return list(self.db.scalars(query)), total
 
-    def get_brew(self, user_id: str, brew_id: str) -> Brew:
+    def get_brew(self, user_id: UUID, brew_id: UUID) -> Brew:
         brew = self.db.scalar(select(Brew).where(Brew.id == brew_id, Brew.user_id == user_id))
         if brew is None:
             raise NotFoundError("Brew not found", code="brew_not_found")

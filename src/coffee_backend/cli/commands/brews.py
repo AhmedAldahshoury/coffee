@@ -46,7 +46,8 @@ def add_brew(
 @app.command("list")
 def list_brews(user_id: UUID = typer.Option(..., "--user-id", help="Owner user id")) -> None:
     with get_cli_db_session() as db:
-        for brew in BrewService(db).list_brews(user_id):
+        brews, _ = BrewService(db).list_brews(user_id)
+        for brew in brews:
             typer.echo(f"{brew.id} {brew.method} score={brew.score}")
 
 

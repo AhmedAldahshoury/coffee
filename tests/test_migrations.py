@@ -1,5 +1,7 @@
+import json
 import os
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -65,7 +67,9 @@ def migration_config(migrated_url: str, monkeypatch: pytest.MonkeyPatch) -> Conf
     return config
 
 
-def test_fresh_database_supports_feedback(migrated_url: str, migration_config: Config) -> None:
+def test_fresh_database_supports_guided_brewing(
+    migrated_url: str, migration_config: Config
+) -> None:
     command.upgrade(migration_config, "head")
     command.upgrade(migration_config, "head")
     settings = Settings(database_url=migrated_url, optuna_skip_compatibility_check=False)
@@ -76,42 +80,113 @@ def test_fresh_database_supports_feedback(migrated_url: str, migration_config: C
         login = client.post("/api/v1/auth/login", json=credentials)
         assert login.status_code == 200, login.text
         auth = {"Authorization": f"Bearer {login.json()['access_token']}"}
-        suggested = client.post(
-            "/api/v1/optimisation/suggest",
-            json={"method_id": "aeropress", "variant_id": "aeropress_standard"},
-            headers=auth,
-        )
-        assert suggested.status_code == 200, suggested.text
-        suggestion = suggested.json()
-        assert suggestion["profile_version"] == 1
-        brew = client.post(
-            "/api/v1/brews",
-            headers=auth,
-            json={
-                "method": "aeropress",
-                "variant_id": "aeropress_standard",
+        bean = client.post("/api/v1/beans", json={"name": "Test coffee"}, headers=auth)
+        assert bean.status_code == 200, bean.text
+        context = {
+            "method_id": "aeropress",
+            "variant_id": "aeropress_standard",
+            "bean_id": bean.json()["id"],
+        }
+        suggestions = []
+        submissions = []
+        for edited, score in [(False, 8.0), (True, 8.5)]:
+            suggested = client.post("/api/v1/optimisation/suggest", json=context, headers=auth)
+            assert suggested.status_code == 200, suggested.text
+            suggestion = suggested.json()
+            assert suggestion["profile_version"] == 1
+            rendered = client.get(
+                "/api/v1/recipes/render",
+                params={
+                    "method_id": context["method_id"],
+                    "variant_id": context["variant_id"],
+                    "profile_version": suggestion["profile_version"],
+                    "params": json.dumps(suggestion["suggested_params"]),
+                },
+            )
+            assert rendered.status_code == 200, rendered.text
+            assert rendered.json()["parameters"] == suggestion["suggested_params"]
+            assert any(step["timer_seconds"] for step in rendered.json()["steps"])
+
+            payload = {
                 "parameters": suggestion["suggested_params"],
                 "profile_version": suggestion["profile_version"],
                 "brewed_at": datetime.now(timezone.utc).isoformat(),
-                "score": 8.0,
-            },
-        )
-        assert brew.status_code == 201, brew.text
-        assert brew.json()["profile_version"] == suggestion["profile_version"]
-        assert brew.json()["parameters"] == suggestion["suggested_params"]
-        applied = client.post(
-            f"/api/v1/optimisation/suggestions/{suggestion['id']}/apply",
-            json={"brew_id": brew.json()["id"]},
+                "score": score,
+                "comments": "Brewed and rated",
+            }
+            if edited:
+                # One valid step within the method's grind range.
+                grind = suggestion["suggested_params"]["grind_step"]
+                payload["parameters"] = {
+                    **suggestion["suggested_params"],
+                    "grind_step": grind - 1 if grind == 40 else grind + 1,
+                }
+
+            url = f"/api/v1/optimisation/suggestions/{suggestion['id']}/submit"
+            with ThreadPoolExecutor(max_workers=2) as requests:
+                pending = [
+                    requests.submit(client.post, url, json=payload, headers=auth) for _ in range(2)
+                ]
+                submitted, replay = [future.result() for future in pending]
+            for response in (submitted, replay):
+                assert response.status_code == 200, response.text
+            result = submitted.json()
+            assert replay.json() == result
+            assert result["feedback_status"] == "scored"
+            assert result["brew_id"]
+            assert result["actual_params"] == payload["parameters"]
+            assert (result["credited_trial_number"] != suggestion["trial_number"]) == edited
+            conflict = client.post(url, json={**payload, "score": 9.0}, headers=auth)
+            assert conflict.status_code == 409, conflict.text
+            suggestions.append(suggestion)
+            submissions.append(result)
+
+    unchanged, edited = suggestions
+    original, revised = submissions
+    assert unchanged["study_key"] == edited["study_key"]
+    with TestClient(create_app(settings)) as client:
+        recovered = client.get(
+            f"/api/v1/optimisation/suggestions/{edited['id']}",
             headers=auth,
         )
-        assert applied.status_code == 200, applied.text
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json() == revised
+        best = client.get("/api/v1/analytics/best-recipe", params=context, headers=auth)
+        assert best.status_code == 200, best.text
+        assert best.json()["brew"]["id"] == revised["brew_id"]
+        assert best.json()["brew"]["parameters"] == revised["actual_params"]
+        history = client.get(
+            "/api/v1/brews",
+            params={
+                "method": context["method_id"],
+                "variant_id": context["variant_id"],
+                "bean_id": context["bean_id"],
+                "equipment_id": "none",
+            },
+            headers=auth,
+        )
+        assert history.status_code == 200, history.text
+        assert {brew["id"] for brew in history.json()} == {original["brew_id"], revised["brew_id"]}
+        next_response = client.post("/api/v1/optimisation/suggest", json=context, headers=auth)
+        assert next_response.status_code == 200, next_response.text
+        next_suggestion = next_response.json()
+        assert next_suggestion["study_key"] == unchanged["study_key"]
 
     storage = optuna.storages.RDBStorage(migrated_url)
     try:
-        study = optuna.load_study(study_name=suggestion["study_key"], storage=storage)
-        assert [(trial.state, trial.value) for trial in study.trials] == [
-            (optuna.trial.TrialState.COMPLETE, 8.0)
-        ]
+        study = optuna.load_study(study_name=unchanged["study_key"], storage=storage)
+        trials = {trial.number: trial for trial in study.trials}
+        assert len(trials) == 4
+        assert {
+            (trial.number, trial.value)
+            for trial in trials.values()
+            if trial.state == optuna.trial.TrialState.COMPLETE
+        } == {(original["credited_trial_number"], 8.0), (revised["credited_trial_number"], 8.5)}
+        assert trials[original["credited_trial_number"]].params == unchanged["suggested_params"]
+        assert trials[revised["credited_trial_number"]].params == revised["actual_params"]
+        assert trials[edited["trial_number"]].state == optuna.trial.TrialState.FAIL
+        assert trials[edited["trial_number"]].value is None
+        assert trials[next_suggestion["trial_number"]].state == optuna.trial.TrialState.RUNNING
     finally:
         storage.engine.dispose()
 

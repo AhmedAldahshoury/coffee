@@ -4,6 +4,8 @@ from typing import Annotated
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 
 class Settings(BaseSettings):
@@ -12,6 +14,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        hide_input_in_errors=True,
     )
 
     app_env: str = "local"
@@ -25,9 +28,14 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     cors_allowed_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
     enable_request_id_middleware: bool = True
+    enable_local_csv_api: bool = False
     hash_time_cost: int = 3
     hash_memory_cost: int = 65536
     hash_parallelism: int = 4
+
+    @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() in {"prod", "production"}
 
     @field_validator("cors_allowed_origins", mode="before")
     @classmethod
@@ -42,12 +50,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
-        if self.app_env.lower() in {"prod", "production"} and self.jwt_secret in {
-            "",
-            "dev-secret",
-            "change-me",
-        }:
-            raise ValueError("JWT_SECRET must be set to a strong value in production")
+        if self.is_production:
+            if len(self.jwt_secret.encode("utf-8")) < 32:
+                raise ValueError("JWT_SECRET must be at least 32 bytes in production")
+            try:
+                database = make_url(self.database_url)
+            except ArgumentError as exc:
+                raise ValueError("DATABASE_URL must be a PostgreSQL URL in production") from exc
+            if database.get_backend_name() != "postgresql":
+                raise ValueError("DATABASE_URL must be a PostgreSQL URL in production")
+            if "*" in self.cors_allowed_origins:
+                raise ValueError("CORS_ALLOWED_ORIGINS must list explicit origins in production")
 
         if self.hash_time_cost < 2 or self.hash_memory_cost < 19456 or self.hash_parallelism < 1:
             raise ValueError("Password hash settings are too weak")

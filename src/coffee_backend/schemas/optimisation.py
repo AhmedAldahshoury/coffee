@@ -1,7 +1,8 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from coffee_backend.schemas.common import TimestampedSchema
 
@@ -11,6 +12,7 @@ class StudyRequest(BaseModel):
     variant_id: str | None = None
     bean_id: UUID | None = None
     equipment_id: UUID | None = None
+    profile_version: int | None = Field(default=None, ge=1, strict=True)
 
 
 class StudyContextRead(BaseModel):
@@ -19,6 +21,7 @@ class StudyContextRead(BaseModel):
     variant_id: str
     bean_id: UUID | None = None
     equipment_id: UUID | None = None
+    profile_version: int
 
 
 class SuggestionRead(TimestampedSchema):
@@ -26,22 +29,38 @@ class SuggestionRead(TimestampedSchema):
     brew_id: UUID | None = None
     study_key: str
     trial_number: int
+    method_id: str
+    variant_id: str
+    bean_id: UUID | None = None
+    equipment_id: UUID | None = None
     profile_version: int | None = Field(
         default=None, ge=1, strict=True, description="Schema version of the suggested recipe."
     )
     suggested_params: dict[str, object]
     actual_params: dict[str, object] | None = None
     status: str
+    feedback_status: Literal["pending", "scored", "ineligible"] | None = None
+    credited_trial_number: int | None = None
 
 
 class SuggestRequest(StudyRequest):
-    pass
+    locked_params: dict[str, object] = Field(default_factory=dict)
+    repeat_brew_id: UUID | None = None
 
 
 class ApplySuggestionRequest(BaseModel):
     brew_id: UUID
     score: float | None = None
     failed: bool = False
+
+
+class SubmitSuggestionRequest(BaseModel):
+    parameters: dict[str, object]
+    brewed_at: AwareDatetime
+    score: float | None = Field(default=None, ge=0, le=10, allow_inf_nan=False)
+    failed: bool = False
+    comments: str | None = None
+    profile_version: int | None = Field(default=None, ge=1, strict=True)
 
 
 class OptimisationInsight(BaseModel):
@@ -52,7 +71,14 @@ class OptimisationInsight(BaseModel):
 
 
 class WarmStartRequest(StudyRequest):
-    limit: int | None = Field(default=None, ge=1, le=500)
+    limit: int | None = Field(
+        default=None, ge=1, le=500, description="Newest brews to scan. Defaults to 100."
+    )
+
+
+class WarmStartSkip(BaseModel):
+    brew_id: UUID
+    reason: str
 
 
 class WarmStartResponse(BaseModel):
@@ -60,3 +86,4 @@ class WarmStartResponse(BaseModel):
     scanned: int
     added: int
     skipped: int
+    skip_reasons: list[WarmStartSkip] = Field(default_factory=list)

@@ -1,0 +1,114 @@
+import hashlib
+import json
+from collections.abc import Iterable
+from uuid import UUID
+
+from optuna import Study
+from optuna.distributions import BaseDistribution
+from optuna.trial import FrozenTrial, TrialState, create_trial
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import Session
+
+from coffee_backend.db.models.optuna_study import Suggestion
+
+OBSERVATION_BREW_ATTR = "coffee_brew_id"
+OBSERVATION_SUGGESTION_ATTR = "coffee_suggestion_id"
+
+
+def feedback_fingerprint(source: str, payload: dict[str, object]) -> str:
+    encoded = json.dumps([source, payload], sort_keys=True, allow_nan=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def brew_already_observed(
+    db: Session,
+    study_context_id: UUID,
+    brew_id: UUID,
+    trials: Iterable[FrozenTrial],
+) -> bool:
+    # The application row also reserves an observation whose Optuna write is pending.
+    existing = db.scalar(
+        select(Suggestion.id)
+        .where(
+            Suggestion.study_context_id == study_context_id,
+            Suggestion.brew_id == brew_id,
+            or_(
+                Suggestion.feedback_status.in_(("pending", "scored")),
+                and_(Suggestion.feedback_status.is_(None), Suggestion.status == "applied"),
+            ),
+        )
+        .limit(1)
+    )
+    if existing is not None:
+        return True
+
+    brew_key = str(brew_id)
+    return any(
+        trial.state == TrialState.COMPLETE
+        and (
+            trial.user_attrs.get(OBSERVATION_BREW_ATTR) == brew_key
+            or trial.user_attrs.get("warm_start_brew_id") == brew_key
+            or trial.user_attrs.get("warm_start_key") == f"brew:{brew_key}"
+        )
+        for trial in trials
+    )
+
+
+def reconcile_feedback(
+    study: Study, suggestion: Suggestion, distributions: dict[str, BaseDistribution]
+) -> int | None:
+    """Converge on one result from a committed application intent under the study lock."""
+    trials = study.get_trials(deepcopy=False)
+    original = next(trial for trial in trials if trial.number == suggestion.trial_number)
+    kind = suggestion.feedback_kind
+    if kind == "original":
+        if original.state == TrialState.RUNNING:
+            study.tell(original.number, suggestion.feedback_objective)
+        elif (
+            original.state != TrialState.COMPLETE or original.value != suggestion.feedback_objective
+        ):
+            raise RuntimeError("The original trial has a conflicting outcome")
+        return original.number
+
+    if original.state == TrialState.RUNNING:
+        study.tell(original.number, state=TrialState.FAIL)
+    elif original.state != TrialState.FAIL:
+        raise RuntimeError("The original trial has a conflicting outcome")
+    if kind == "ineligible":
+        return None
+    if kind != "edited":
+        raise RuntimeError("Unrecognised feedback intent")
+
+    suggestion_key = str(suggestion.id)
+    existing = next(
+        (
+            trial
+            for trial in trials
+            if trial.user_attrs.get(OBSERVATION_SUGGESTION_ATTR) == suggestion_key
+        ),
+        None,
+    )
+    if existing is None:
+        study.add_trial(
+            create_trial(
+                params=suggestion.actual_params,
+                distributions=distributions,
+                value=suggestion.feedback_objective,
+                user_attrs={
+                    OBSERVATION_BREW_ATTR: str(suggestion.brew_id),
+                    OBSERVATION_SUGGESTION_ATTR: suggestion_key,
+                },
+            )
+        )
+        existing = next(
+            trial
+            for trial in study.get_trials(deepcopy=False)
+            if trial.user_attrs.get(OBSERVATION_SUGGESTION_ATTR) == suggestion_key
+        )
+    if (
+        existing.state != TrialState.COMPLETE
+        or existing.params != suggestion.actual_params
+        or existing.value != suggestion.feedback_objective
+    ):
+        raise RuntimeError("The replacement trial has a conflicting outcome")
+    return existing.number

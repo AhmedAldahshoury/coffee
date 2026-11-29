@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 
 class CSVImportRequest(BaseModel):
     method: str | None = None
+    variant_id: str | None = None
     data_path: str
     meta_path: str | None = None
 

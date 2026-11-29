@@ -4,8 +4,10 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import ORJSONResponse
+from fastapi.responses import JSONResponse, ORJSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import IntegrityError
 
 from coffee_backend.api.routers import (
@@ -26,6 +28,8 @@ from coffee_backend.core.exceptions import APIError, ConflictError
 from coffee_backend.core.logging import configure_logging, request_id_ctx_var
 from coffee_backend.db.session import dispose_db_state, init_db_state
 from coffee_backend.services.method_profile_service import seed_method_profiles
+from coffee_backend.web.router import ASSETS as WEB_ASSETS
+from coffee_backend.web.router import router as web_router
 
 configure_logging()
 logger = logging.getLogger(__name__)
@@ -91,6 +95,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allow_headers=["*"],
         )
 
+    @app.exception_handler(RequestValidationError)
+    async def handle_request_validation(_: Request, exc: RequestValidationError) -> JSONResponse:
+        details = [{key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()]
+        return JSONResponse(status_code=422, content={"detail": details})
+
     @app.exception_handler(APIError)
     async def handle_api_error(_: Request, exc: APIError) -> ORJSONResponse:
         return ORJSONResponse(
@@ -117,6 +126,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(import_export.router, prefix="/api/v1")
     app.include_router(analytics.router, prefix="/api/v1")
     app.include_router(methods.router, prefix="/api/v1")
+    app.include_router(web_router)
+    app.mount("/assets", StaticFiles(directory=WEB_ASSETS), name="web-assets")
     return app
 
 

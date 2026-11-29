@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query
@@ -17,7 +18,10 @@ from coffee_backend.schemas.recipe import (
     RecipeRenderResponse,
     RecipeStep,
 )
-from coffee_backend.services.method_profile_service import MethodProfileService
+from coffee_backend.services.method_profile_service import (
+    PROFILE_RECIPE_VARIANTS,
+    MethodProfileService,
+)
 from coffee_backend.services.profile_parameters import validate_profile_parameters
 
 router = APIRouter(prefix="/recipes", tags=["recipes"])
@@ -95,19 +99,17 @@ def _parse_recipe_params(raw: str | None, query_params: list[str] | None) -> dic
 
 
 def _render_v60(variant_id: str, params: dict[str, object]) -> RecipeRenderResponse:
-    dose = float(params.get("dose_g", 15.0))
-    ratio = float(params.get("ratio", 16.5))
-    bloom_ratio = float(params.get("bloom_ratio", 2.5))
-    bloom_s = int(params.get("bloom_s", 30))
-    pours = int(params.get("pours", 3))
-    total_time = int(params.get("total_time_s", 190))
+    dose = Decimal(str(params["dose_g"]))
+    ratio = Decimal(str(params["ratio"]))
+    bloom_ratio = Decimal(str(params["bloom_ratio"]))
+    bloom_s = int(params["bloom_s"])
+    pours = int(params["pours"])
+    total_time = int(params["total_time_s"])
 
-    total_water = round(dose * ratio)
+    total_water = round(dose * ratio, 2)
     bloom_water = round(dose * bloom_ratio)
-    remaining_water = max(0, total_water - bloom_water)
-    per_pour = round(remaining_water / max(pours, 1))
-    pulse_window = max(total_time - bloom_s, 0)
-    pulse_gap = pulse_window // max(pours, 1)
+    remaining_water = total_water - bloom_water
+    pulse_window = total_time - bloom_s
 
     steps: list[RecipeStep] = [
         RecipeStep(
@@ -115,15 +117,20 @@ def _render_v60(variant_id: str, params: dict[str, object]) -> RecipeRenderRespo
             timer_seconds=bloom_s,
         )
     ]
+    previous_seconds = bloom_s
     for i in range(1, pours + 1):
-        target = bloom_water + (per_pour * i)
-        seconds = bloom_s + (pulse_gap * i)
+        seconds = bloom_s + (pulse_window * i // pours)
+        if i == pours:
+            target = format(total_water.normalize(), "f")
+        else:
+            target = str(bloom_water + round(remaining_water * i / pours))
         steps.append(
             RecipeStep(
                 text=f"Pour pulse {i}: add water to ~{target}g total by {seconds}s.",
-                timer_seconds=pulse_gap if pulse_gap > 0 else None,
+                timer_seconds=seconds - previous_seconds,
             )
         )
+        previous_seconds = seconds
 
     return RecipeRenderResponse(
         title=f"V60 ({variant_id})",
@@ -133,24 +140,33 @@ def _render_v60(variant_id: str, params: dict[str, object]) -> RecipeRenderRespo
 
 
 def _render_aeropress(variant_id: str, params: dict[str, object]) -> RecipeRenderResponse:
-    water = int(params.get("water_g", 230))
-    stir = int(params.get("stir_count", 5))
-    steep = int(params.get("steep_s", 60))
-    plunge = int(params.get("plunge_s", 25))
+    water = int(params["water_g"])
+    stir = int(params["stir_count"])
+    steep = int(params["steep_s"])
+    plunge = int(params["plunge_s"])
 
-    return RecipeRenderResponse(
-        title=f"Aeropress ({variant_id})",
-        equipment=["Aeropress", "Filter", "Kettle", "Scale", "Stirrer", "Timer"],
-        steps=[
+    steps: list[RecipeStep] = []
+    inverted = variant_id == "aeropress_inverted"
+    if inverted:
+        steps.append(RecipeStep(text="Insert the plunger and stand the AeroPress upside down."))
+    steps.extend(
+        [
             RecipeStep(text=f"Add {water}g water to the chamber."),
             RecipeStep(text=f"Stir {stir} times to evenly saturate grounds."),
             RecipeStep(text=f"Steep for {steep}s.", timer_seconds=steep),
-            RecipeStep(text=f"Plunge gently for {plunge}s.", timer_seconds=plunge),
-        ],
+        ]
+    )
+    if inverted:
+        steps.append(RecipeStep(text="Attach the filter cap and flip the AeroPress onto a mug."))
+    steps.append(RecipeStep(text=f"Plunge gently for {plunge}s.", timer_seconds=plunge))
+    return RecipeRenderResponse(
+        title=f"Aeropress ({variant_id})",
+        equipment=["Aeropress", "Filter", "Kettle", "Scale", "Stirrer", "Timer"],
+        steps=steps,
     )
 
 
-@router.get("/render", response_model=ProfileRecipeRenderResponse | RecipeRenderResponse)
+@router.get("/render", response_model=ProfileRecipeRenderResponse)
 def render_recipe(
     method_id: Annotated[str, Query()],
     variant_id: Annotated[str, Query()],
@@ -169,26 +185,22 @@ def render_recipe(
         Query(description="Repeatable key=value params", examples=["water_g=220", "steep_s=75"]),
     ] = None,
     profile_version: Annotated[int | None, Query(ge=1)] = None,
-) -> RecipeRenderResponse:
+) -> ProfileRecipeRenderResponse:
     parsed_params = _parse_recipe_params(params, param)
     method = method_id.strip().lower()
 
-    if method == "aeropress" and variant_id == "aeropress_standard":
-        profile = MethodProfileService(db).get_profile(method, variant_id, profile_version)
-        parameters = validate_profile_parameters(profile, parsed_params, fill_defaults=True)
-        recipe = _render_aeropress(variant_id, parameters)
-        return ProfileRecipeRenderResponse(
-            **recipe.model_dump(), profile_version=profile.schema_version, parameters=parameters
-        )
-    unsupported_aeropress = method == "aeropress" and variant_id != "aeropress_inverted"
-    if profile_version is not None or unsupported_aeropress:
+    if method not in {"aeropress", "v60"}:
+        raise ValidationError("Unsupported method for recipe rendering", code="unsupported_method")
+    if (method, variant_id) not in PROFILE_RECIPE_VARIANTS:
         raise ValidationError(
             "Unsupported variant for recipe rendering",
             code="unsupported_method_variant",
         )
-    if method == "v60":
-        return _render_v60(variant_id, parsed_params)
-    if method == "aeropress":
-        return _render_aeropress(variant_id, parsed_params)
 
-    raise ValidationError("Unsupported method for recipe rendering", code="unsupported_method")
+    profile = MethodProfileService(db).get_profile(method, variant_id, profile_version)
+    parameters = validate_profile_parameters(profile, parsed_params, fill_defaults=True)
+    render = _render_v60 if method == "v60" else _render_aeropress
+    recipe = render(variant_id, parameters)
+    return ProfileRecipeRenderResponse(
+        **recipe.model_dump(), profile_version=profile.schema_version, parameters=parameters
+    )

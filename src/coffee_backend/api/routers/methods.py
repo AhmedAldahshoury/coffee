@@ -1,7 +1,7 @@
 from collections import defaultdict
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from coffee_backend.db.session import get_db
@@ -62,8 +62,9 @@ def get_method_profile_variant(
     method_id: str,
     variant_id: str,
     db: Annotated[Session, Depends(get_db)],
+    profile_version: Annotated[int | None, Query(ge=1)] = None,
 ) -> MethodProfileSchema:
-    profile = MethodProfileService(db).get_profile(method_id, variant_id)
+    profile = MethodProfileService(db).get_profile(method_id, variant_id, profile_version)
     return MethodProfileSchema(
         method_id=profile.method_id,
         variant_id=profile.variant_id,

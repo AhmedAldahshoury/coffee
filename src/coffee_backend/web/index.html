@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f2e9">
+  <meta name="description" content="Brew, score, and find a recipe you want to repeat.">
+  <title>Brew Bench | Coffee Optimiser</title>
+  <link rel="stylesheet" href="/assets/brew-bench.css">
+  <script type="module" src="/assets/brew-bench.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="wordmark" href="/" aria-label="Brew Bench home">
+        <span class="mark" aria-hidden="true"></span>
+        Brew Bench
+      </a>
+      <nav class="identity" id="account" aria-label="Account" hidden>
+        <span id="account-name"></span>
+        <button id="sign-out" class="button subtle" type="button">Sign out</button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="wrap">
+    <section id="welcome" class="welcome" aria-labelledby="welcome-heading">
+      <div class="welcome-intro">
+        <p class="eyebrow">Coffee Optimiser</p>
+        <h1 id="welcome-heading">Find a brew<br>worth repeating.</h1>
+        <p>Get a recipe for your coffee and setup. Brew it, give it a score, and spend your next cup on a better experiment.</p>
+        <div class="tasting-board" aria-hidden="true">
+          <div class="coffee-ring"><div></div></div>
+          <div class="tasting-lines"><span></span><span></span><span></span></div>
+        </div>
+      </div>
+
+      <div class="auth-shell">
+        <form id="auth-form" class="card auth-card">
+          <h2 id="auth-heading">Sign in</h2>
+          <p id="auth-intro" class="muted">Pick up where you left off.</p>
+          <div class="form-stack">
+            <label for="email">Email</label>
+            <input id="email" name="email" type="email" autocomplete="email" required>
+            <label for="password">Password</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" required>
+          </div>
+          <p id="auth-notice" class="notice" role="status" hidden></p>
+          <button class="button primary wide" id="auth-submit" type="submit">Sign in</button>
+          <p class="auth-switch"><span id="auth-question">New to Brew Bench?</span> <button class="text-button" id="auth-mode" type="button">Create account</button></p>
+        </form>
+      </div>
+    </section>
+
+    <section id="workspace" class="workspace" aria-labelledby="workspace-heading" hidden>
+      <div class="workspace-head">
+        <div>
+          <p class="eyebrow">Coffee Optimiser</p>
+          <h1 id="workspace-heading">Brew session</h1>
+        </div>
+        <a class="history-link" href="#history">View brew history <span aria-hidden="true">↓</span></a>
+      </div>
+      <p id="workspace-notice" class="notice" role="status" hidden></p>
+      <div class="workspace-grid">
+        <div class="session-column">
+          <section class="card" aria-labelledby="setup-heading">
+            <div class="section-head">
+              <h2 id="setup-heading">Brew setup</h2>
+              <span id="setup-locked" class="muted" hidden>In progress</span>
+            </div>
+            <form id="setup-form">
+              <div class="setup-grid">
+                <div class="field">
+                  <label for="variant">Method</label>
+                  <select id="variant" required></select>
+                </div>
+                <div class="field">
+                  <label for="bean">Coffee</label>
+                  <select id="bean"></select>
+                  <button id="add-bean" class="text-button with-plus" type="button">Add coffee</button>
+                </div>
+                <div class="field">
+                  <label for="equipment">Equipment</label>
+                  <select id="equipment"></select>
+                  <button id="add-equipment" class="text-button with-plus" type="button">Add equipment</button>
+                </div>
+              </div>
+              <details id="locks" class="locks">
+                <summary>Lock variables for the next suggestion</summary>
+                <fieldset id="lock-fields" class="form-grid">
+                  <legend class="visually-hidden">Variables to lock</legend>
+                </fieldset>
+              </details>
+              <div class="section-actions">
+                <button id="get-recipe" class="button primary" type="submit">Get a recipe</button>
+                <span class="muted" id="setup-hint"></span>
+              </div>
+            </form>
+          </section>
+
+          <section id="recipe-card" class="card recipe-card" aria-labelledby="recipe-heading" hidden>
+            <div class="section-head">
+              <div>
+                <p id="recipe-context" class="eyebrow"></p>
+                <h2 id="recipe-heading">Your recipe</h2>
+              </div>
+            </div>
+            <dl id="recipe-values" class="recipe-values"></dl>
+            <ol id="recipe-steps" class="recipe-steps"></ol>
+            <button type="button" id="refresh-steps" class="text-button" hidden>Refresh recipe steps</button>
+          </section>
+
+          <section id="result-card" class="card result-card" aria-labelledby="result-heading" hidden>
+            <h2 id="result-heading">Log the brew</h2>
+            <form id="result-form">
+              <fieldset id="result-fields">
+                <legend class="visually-hidden">Brew result</legend>
+                <details id="actual" class="locks">
+                  <summary>Edit the settings you brewed</summary>
+                  <div id="actual-fields" class="form-grid"></div>
+                </details>
+                <div class="result-inputs">
+                  <label class="field" for="score">
+                    Taste score out of 10
+                    <input id="score" type="number" min="0" max="10" step="any" inputmode="decimal" required>
+                  </label>
+                  <label class="check" for="failed"><input id="failed" type="checkbox"> Brew failed</label>
+                </div>
+                <label class="field" for="comments">
+                  Tasting notes <span class="label-detail">optional</span>
+                  <textarea id="comments" rows="3" maxlength="2000"></textarea>
+                </label>
+              </fieldset>
+              <p id="result-notice" class="notice" role="status" hidden></p>
+              <div class="section-actions">
+                <button id="submit-result" type="submit" class="button primary">Save brew</button>
+                <button id="continue-brew" type="button" class="button secondary" hidden>Plan next brew</button>
+              </div>
+            </form>
+          </section>
+        </div>
+
+        <aside id="history" class="history-column" aria-label="Brew history">
+          <section class="card best-card" aria-labelledby="best-heading">
+            <p class="eyebrow">For this setup</p>
+            <h2 id="best-heading">Highest-rated brew</h2>
+            <div id="best-recipe"><p class="muted">A scored brew will show up here.</p></div>
+            <button id="repeat-best" class="button inverse" type="button" hidden>Repeat this recipe</button>
+          </section>
+          <section class="card history-list" aria-labelledby="history-heading">
+            <div class="section-head"><h2 id="history-heading">Recent brews</h2></div>
+            <div id="brew-history"><p class="muted">No brews for this setup yet.</p></div>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <dialog id="add-dialog" class="add-dialog" aria-labelledby="add-heading">
+      <form id="asset-form">
+        <h2 id="add-heading">Add coffee</h2>
+        <label class="field" id="asset-name-label" for="asset-name">Name</label>
+        <input id="asset-name" name="name" maxlength="255" required>
+        <label class="field" id="asset-detail-label" for="asset-detail">Roaster <span class="label-detail">optional</span></label>
+        <input id="asset-detail" name="detail" maxlength="255">
+        <p id="asset-notice" class="notice" role="status" hidden></p>
+        <div class="section-actions">
+          <button class="button primary" id="asset-save" type="submit">Save</button>
+          <button class="button secondary" type="button" id="asset-cancel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+
+  <footer class="wrap site-footer">
+    <a href="/docs">API reference</a>
+  </footer>
+</body>
+</html>

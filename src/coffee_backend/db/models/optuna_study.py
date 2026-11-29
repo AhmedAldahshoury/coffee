@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import JSON, ForeignKey, String, UniqueConstraint, Uuid
+from sqlalchemy import JSON, Float, ForeignKey, String, UniqueConstraint, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from coffee_backend.db.base import Base
@@ -16,6 +16,7 @@ class StudyContext(Base, UUIDMixin, TimestampMixin):
             "variant_id",
             "bean_id",
             "equipment_id",
+            "profile_version",
             name="uq_study_context_scope",
         ),
         UniqueConstraint("study_key", name="uq_study_context_study_key"),
@@ -31,6 +32,7 @@ class StudyContext(Base, UUIDMixin, TimestampMixin):
         Uuid, ForeignKey("equipment.id"), nullable=True
     )
     study_key: Mapped[str] = mapped_column(String(255), index=True)
+    profile_version: Mapped[int] = mapped_column(default=1, server_default="1")
 
     user = relationship("User", back_populates="study_contexts")
     suggestions = relationship("Suggestion", back_populates="study_context")
@@ -54,6 +56,27 @@ class Suggestion(Base, UUIDMixin, TimestampMixin):
     suggested_params: Mapped[dict[str, object]] = mapped_column(JSON)
     actual_params: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="issued", index=True)
+    feedback_status: Mapped[str | None] = mapped_column(String(20))
+    credited_trial_number: Mapped[int | None] = mapped_column()
+    feedback_fingerprint: Mapped[str | None] = mapped_column(String(64))
+    feedback_kind: Mapped[str | None] = mapped_column(String(20))
+    feedback_objective: Mapped[float | None] = mapped_column(Float())
 
     user = relationship("User", back_populates="suggestions")
     study_context = relationship("StudyContext", back_populates="suggestions")
+
+    @property
+    def method_id(self) -> str:
+        return self.study_context.method_id
+
+    @property
+    def variant_id(self) -> str:
+        return self.study_context.variant_id
+
+    @property
+    def bean_id(self) -> uuid.UUID | None:
+        return self.study_context.bean_id
+
+    @property
+    def equipment_id(self) -> uuid.UUID | None:
+        return self.study_context.equipment_id

@@ -26,6 +26,7 @@ def create_brew(
     bean_id: str | None = None,
     equipment_id: str | None = None,
     score: float | None = 8.0,
+    parameters: dict[str, object] | None = None,
 ) -> str:
     response = client.post(
         "/api/v1/brews",
@@ -35,7 +36,20 @@ def create_brew(
             "variant_id": variant_id,
             "bean_id": bean_id,
             "equipment_id": equipment_id,
-            "parameters": {"grind_size": 10, "water_temp": 90.0, "brew_time_sec": 120},
+            "profile_version": 1,
+            "parameters": (
+                parameters
+                if parameters is not None
+                else {
+                    "dose_g": 15.0,
+                    "water_g": 230,
+                    "grind_step": 18,
+                    "temp_c": 85,
+                    "steep_s": 60,
+                    "plunge_s": 25,
+                    "stir_count": 5,
+                }
+            ),
             "brewed_at": datetime.now(timezone.utc).isoformat(),
             "score": score,
             "status": "ok",
@@ -87,7 +101,7 @@ def test_optimisation_suggest_then_apply_increments_completed_trial_count(client
     assert before_response.status_code == 200
     assert before_response.json()["trial_count"] == 0
 
-    brew_id = create_brew(client, token)
+    brew_id = create_brew(client, token, parameters=suggestion["suggested_params"])
     apply_response = client.post(
         f"/api/v1/optimisation/suggestions/{suggestion['id']}/apply",
         headers={"Authorization": f"Bearer {token}"},
@@ -113,7 +127,7 @@ def test_apply_twice_fails(client: TestClient):
         headers={"Authorization": f"Bearer {token}"},
         json={"method_id": "aeropress", "variant_id": "aeropress_standard"},
     ).json()
-    brew_id = create_brew(client, token)
+    brew_id = create_brew(client, token, parameters=suggestion["suggested_params"])
 
     first = client.post(
         f"/api/v1/optimisation/suggestions/{suggestion['id']}/apply",
@@ -154,7 +168,7 @@ def test_context_mismatch_fails(client: TestClient):
     assert apply.json()["code"] == "suggestion_context_mismatch"
 
 
-def test_failed_brew_records_low_objective(client: TestClient):
+def test_failed_brew_records_low_objective(client: TestClient, test_settings: Settings):
     token = auth_token(client)
     suggest_response = client.post(
         "/api/v1/optimisation/suggest",
@@ -162,7 +176,7 @@ def test_failed_brew_records_low_objective(client: TestClient):
         json={"method_id": "aeropress", "variant_id": "aeropress_standard"},
     )
     suggestion = suggest_response.json()
-    brew_id = create_brew(client, token, score=None)
+    brew_id = create_brew(client, token, score=None, parameters=suggestion["suggested_params"])
 
     apply_response = client.post(
         f"/api/v1/optimisation/suggestions/{suggestion['id']}/apply",
@@ -178,6 +192,17 @@ def test_failed_brew_records_low_objective(client: TestClient):
     )
     assert insights_response.status_code == 200
     assert insights_response.json()["trial_count"] == 1
+    study = optuna.load_study(
+        study_name=suggestion["study_key"], storage=test_settings.database_url
+    )
+    (trial,) = study.trials
+    assert trial.params == suggestion["suggested_params"]
+    assert trial.value == test_settings.failed_brew_score
+    stored_brew = client.get(
+        f"/api/v1/brews/{brew_id}", headers={"Authorization": f"Bearer {token}"}
+    ).json()
+    assert stored_brew["status"] == "failed"
+    assert stored_brew["score"] is None
 
 
 def test_optimisation_study_persists_across_app_sessions(test_settings: Settings):
@@ -223,7 +248,7 @@ def test_cli_uses_the_configured_api_study(
     response = client.post("/api/v1/optimisation/suggest", headers=headers, json=context)
     assert response.status_code == 200
     suggestion = response.json()
-    brew_id = create_brew(client, token)
+    brew_id = create_brew(client, token, parameters=suggestion["suggested_params"])
     monkeypatch.setattr(optimise, "get_settings", lambda: test_settings)
 
     result = CliRunner().invoke(

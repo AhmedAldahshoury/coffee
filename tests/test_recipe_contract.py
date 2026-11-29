@@ -29,32 +29,46 @@ def headers(client: TestClient) -> dict[str, str]:
     return {"Authorization": f"Bearer {login.json()['access_token']}"}
 
 
+@pytest.mark.parametrize(
+    "context",
+    [
+        METHOD,
+        {"method_id": "aeropress", "variant_id": "aeropress_inverted"},
+        {"method_id": "v60", "variant_id": "v60_default"},
+    ],
+)
 def test_suggested_recipe_renders_and_saves_unchanged(
-    client: TestClient, headers: dict[str, str]
+    client: TestClient, headers: dict[str, str], context: dict[str, str]
 ) -> None:
-    result = client.post("/api/v1/optimisation/suggest", json=METHOD, headers=headers)
+    result = client.post("/api/v1/optimisation/suggest", json=context, headers=headers)
     assert result.status_code == 200, result.text
     suggestion = result.json()
     assert suggestion["profile_version"] == 1
     params = suggestion["suggested_params"]
-    assert params.keys() == RECIPE.keys()
+    if context["method_id"] == "aeropress":
+        assert params.keys() == RECIPE.keys()
+    else:
+        assert {"ratio", "bloom_ratio", "bloom_s", "pours", "total_time_s"} <= params.keys()
 
-    rendered = client.get("/api/v1/recipes/render", params={**METHOD, "params": json.dumps(params)})
+    rendered = client.get(
+        "/api/v1/recipes/render", params={**context, "params": json.dumps(params)}
+    )
     assert rendered.status_code == 200, rendered.text
     recipe = rendered.json()
     assert recipe["parameters"] == params
     assert recipe["profile_version"] == suggestion["profile_version"]
-    assert [step["timer_seconds"] for step in recipe["steps"] if step["timer_seconds"]] == [
-        params["steep_s"],
-        params["plunge_s"],
-    ]
+    timers = [step["timer_seconds"] for step in recipe["steps"] if step["timer_seconds"]]
+    if context["method_id"] == "aeropress":
+        assert timers == [params["steep_s"], params["plunge_s"]]
+    else:
+        assert sum(timers) == params["total_time_s"]
 
     logged = client.post(
         "/api/v1/brews",
         headers=headers,
         json={
-            "method": METHOD["method_id"],
-            "variant_id": METHOD["variant_id"],
+            "method": context["method_id"],
+            "variant_id": context["variant_id"],
             "brewed_at": BREWED_AT,
             "parameters": params,
         },
@@ -64,6 +78,16 @@ def test_suggested_recipe_renders_and_saves_unchanged(
     assert saved.status_code == 200, saved.text
     assert saved.json()["parameters"] == params
     assert saved.json()["profile_version"] == suggestion["profile_version"]
+    replayed = client.get(
+        "/api/v1/recipes/render",
+        params={
+            **context,
+            "profile_version": saved.json()["profile_version"],
+            "params": json.dumps(saved.json()["parameters"]),
+        },
+    )
+    assert replayed.status_code == 200, replayed.text
+    assert replayed.json() == recipe
 
 
 def test_pinned_profile_still_renders_and_validates_after_update(
@@ -227,3 +251,30 @@ def test_legacy_brew_remains_readable_and_unchanged(
     assert saved.json()["parameters"] == legacy
     assert saved.json()["profile_version"] is None
     assert saved.json()["variant_id"] == (variant_id or "aeropress_inverted")
+
+
+def test_legacy_pourover_stays_distinct_from_canonical_v60(
+    client: TestClient, headers: dict[str, str]
+) -> None:
+    legacy = {
+        "grind_size": 12,
+        "water_temp": 94.0,
+        "bloom_time_sec": 40,
+        "total_time_sec": 210,
+    }
+    response = client.post(
+        "/api/v1/brews",
+        headers=headers,
+        json={
+            "method": "pourover",
+            "variant_id": "v60_default",
+            "brewed_at": BREWED_AT,
+            "parameters": legacy,
+        },
+    )
+    assert response.status_code == 201, response.text
+    saved = response.json()
+    assert saved["method"] == "pourover"
+    assert saved["variant_id"] == "v60_default"
+    assert saved["parameters"] == legacy
+    assert saved["profile_version"] is None

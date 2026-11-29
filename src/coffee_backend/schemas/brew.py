@@ -34,3 +34,9 @@ class BrewListResponse(BaseModel):
     page: int
     page_size: int
     total: int | None = None
+
+
+class BestRecipeResponse(BaseModel):
+    brew: BrewRead | None
+    repeat_count: int
+    score_stddev: float | None

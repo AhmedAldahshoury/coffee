@@ -1,184 +1,102 @@
-# Coffee Optimiser Backend
+# Coffee Optimiser
 
-Production-grade backend platform for Coffee Optimiser with REST API, persistent optimisation, database-backed storage, CLI workflows, CSV import/export, and Docker support.
+A brew journal and recipe optimiser for AeroPress Standard, inverted AeroPress, and V60. Use the web app to choose a coffee, get a recipe, follow timed instructions, and rate what you brewed. The FastAPI backend stores your journal and uses Optuna to suggest the next experiment for your coffee and equipment.
 
-## Features
-- FastAPI REST API (`/api/v1`) with OpenAPI docs.
-- PostgreSQL-first persistence (SQLite supported for local/dev/test).
-- SQLAlchemy 2 + Alembic migrations.
-- JWT authentication.
-- Method-aware brew parameter validation via registry.
-- Optuna ask/tell optimisation with persistent RDB storage.
-- Typer CLI covering API-equivalent operations.
-- CSV import/export (legacy compatibility) with idempotent import hash.
-- Analytics endpoints for best brews and score trend.
+## Run locally
 
-## Quickstart (Docker)
+Use Python 3.10 or newer. These commands start the web app and API with SQLite.
 
-Copy `.env.example` to `.env` and remove the SQLite `DATABASE_URL` line. Compose then uses its
-PostgreSQL service. If you supply a custom URL for the included PostgreSQL service, use the
-`postgres` hostname and credentials that match the Compose configuration.
-
-```bash
-docker compose up --build
-```
-API: `http://localhost:8000`
-Docs: `http://localhost:8000/docs`
-
-## Local setup
 ```bash
 python -m venv .venv
 source .venv/bin/activate
-pip install -e .[dev]
+pip install -e '.[dev]'
 cp .env.example .env
-# Optional: set DATABASE_URL to local Postgres if desired
 alembic upgrade head
-coffee api run
+coffee api run --host 127.0.0.1 --port 8000
 ```
 
-## Environment variables
-See `.env.example`:
-- `APP_ENV` (`local`/`production`; production enforces strict secret checks)
-- `DATABASE_URL` (defaults to local SQLite for no-Docker startup)
-- `JWT_SECRET` (**required in production**, fail-fast if unset/default)
-- `JWT_ALGORITHM`
-- `JWT_EXPIRY_MINUTES`
-- `DEMO_MODE`
-- `FAILED_BREW_SCORE`
-- `LOG_LEVEL`
-- `CORS_ALLOWED_ORIGINS` (comma-separated list, default empty = deny by default)
-- `ENABLE_REQUEST_ID_MIDDLEWARE`
-- `HASH_TIME_COST`, `HASH_MEMORY_COST`, `HASH_PARALLELISM` (Argon2 settings)
-- `OPTUNA_SKIP_COMPATIBILITY_CHECK` (default `true` to tolerate existing Optuna schema-version mismatches)
+Open `http://127.0.0.1:8000/` for the web app or `/docs` for the API reference. Register a local account, then select a method and add or select a coffee. You can brew without a named coffee or equipment profile.
 
-### Database URL notes
-- **Local without Docker**: keep `DATABASE_URL=sqlite:///./coffee.db`.
-- **Local with Postgres on host**: use `postgresql+psycopg://coffee:coffee@localhost:5432/coffee`.
-- **Docker Compose**: with `DATABASE_URL` unset, service config defaults to
-  `postgresql+psycopg://coffee:coffee-dev-password@postgres:5432/coffee`.
+For PostgreSQL 16 with Docker Compose, copy `.env.example` to `.env` and remove the example SQLite `DATABASE_URL` line. Then run `docker compose up --build`. The API waits for PostgreSQL, migrates the database, and serves the same UI on port 8000. Set a custom URL if needed. Use the `postgres` hostname and matching credentials for the included database.
 
-Coffee tracks migrations in `coffee_alembic_version`, while Optuna uses `alembic_version`.
-Running `alembic upgrade head` moves a recognised Coffee revision from the old version table
-and preserves the existing trial data. Back up existing databases before an upgrade. A database
-created directly from SQLAlchemy models has no Coffee revision history. For local development,
-choose a fresh SQLite file for Alembic and keep the original database available for export.
-Downgrading below `0004` drops actual-parameter snapshots, and downgrading below `0003` drops
-stored variant assignments and study contexts.
+## Guided API workflow
 
-## Production deployment checklist
-- Set `APP_ENV=production`.
-- Provide a strong `JWT_SECRET` (do not use `change-me` or `dev-secret`).
-- Set `DATABASE_URL` to managed Postgres and run `alembic upgrade head`.
-- Set explicit `CORS_ALLOWED_ORIGINS` for your frontend origins.
-- Tune `LOG_LEVEL` and aggregate structured JSON logs.
-- Keep request tracing enabled (`ENABLE_REQUEST_ID_MIDDLEWARE=true`).
-- Review Argon2 settings (`HASH_TIME_COST`, `HASH_MEMORY_COST`, `HASH_PARALLELISM`) for your infrastructure.
-- Do not use docker-compose example credentials in production.
-- Configure HTTPS/TLS at ingress/load balancer.
-- Auth rate limiting is not yet implemented server-side; enforce minimal rate limits at gateway/WAF/reverse proxy.
+All paths below are relative to `/api/v1`. Private endpoints accept `Authorization: Bearer <access_token>`.
 
-## API examples
-```bash
-curl -X POST http://localhost:8000/api/v1/auth/register \
-  -H 'content-type: application/json' \
-  -d '{"email":"me@example.com","password":"secret"}'
+1. Register with `POST /auth/register`, then get an `access_token` from `POST /auth/login`. Both accept JSON such as `{"email":"brewer@example.com","password":"local-example-password"}`.
+2. Optionally create or choose a bean with `POST /beans` or `GET /beans`. A new bean needs a `name`. Equipment is optional and uses `/equipment`.
+3. Call `POST /optimisation/suggest` with `{"method_id":"aeropress","variant_id":"aeropress_standard"}`. Include the chosen `bean_id` and `equipment_id` if you have them. Keep the returned `id`, `study_key`, `profile_version`, and `suggested_params`.
+4. Call `GET /recipes/render` with `method_id`, `variant_id`, `profile_version`, and `params` set to the URL-encoded JSON recipe. The response provides the resolved parameters and steps with timer durations. Partial render inputs use the selected profile's defaults. The `/methods/{method_id}/{variant_id}` endpoint also accepts `profile_version` and exposes names, units, bounds, and step sizes.
+5. After brewing, call `POST /optimisation/suggestions/{id}/submit` with the settings you actually used. For example, if the suggestion is AeroPress Standard profile 1 and you used its default recipe, the body is:
 
-TOKEN=$(curl -s -X POST http://localhost:8000/api/v1/auth/login \
-  -H 'content-type: application/json' \
-  -d '{"email":"me@example.com","password":"secret"}' | jq -r .access_token)
+   ```json
+   {
+     "profile_version": 1,
+     "parameters": {
+       "dose_g": 15,
+       "water_g": 230,
+       "grind_step": 18,
+       "temp_c": 85,
+       "steep_s": 60,
+       "plunge_s": 25,
+       "stir_count": 5
+     },
+     "brewed_at": "2026-02-20T10:00:00Z",
+     "score": 8.2,
+     "failed": false,
+     "comments": "Sweet with a clean finish."
+   }
+   ```
 
-curl -X POST http://localhost:8000/api/v1/brews \
-  -H "Authorization: Bearer $TOKEN" \
-  -H 'content-type: application/json' \
-  -d '{"method":"aeropress","brewed_at":"2026-01-01T10:00:00Z","parameters":{"grind_size":10,"water_temp":91.0,"brew_time_sec":120}}'
-```
+   Use the actual brew timestamp. The API returns the linked `brew_id`, `feedback_status`, and, when scored, `credited_trial_number`. An unchanged brew completes the suggestion's original trial. A changed recipe inside the pinned search space credits its actual settings and closes the original trial without a score. A valid brew outside that search space stays in the journal with `ineligible` feedback. An explicitly failed brew uses the configured failed-brew objective when its settings are eligible.
+6. A `202` response means the brew was saved and feedback is pending. Retry the **same** submission to reconcile it, including the original timestamp and values. A matching replay returns the same result. A different submission for the same suggestion returns `409`. Use `GET /optimisation/suggestions/{id}` to check an owned suggestion's current state.
+7. Retrieve your highest-rated saved recipe via `GET /analytics/best-recipe` with the same method, variant, and optional IDs. Omit IDs for the exact unassigned scope. The response contains `brew`, `repeat_count`, and `score_stddev`. Repeat counts include matching scored brews of the same recipe and profile version. The highest-rated result breaks ties by more recent brew time and then by ID.
+8. Request another suggestion with the same context to reuse the study. To rebrew a saved recipe, send its ID as `repeat_brew_id` in the suggestion request. To fix particular settings on the next suggestion, pass a `locked_params` object with values from the selected profile. Use one of these two options per request.
 
-## Brew method profile endpoints
-- `GET /api/v1/methods`: list available methods, variants, and schema versions.
-- `GET /api/v1/methods/{method_id}`: return full parameter schemas for all variants under a method.
-- `GET /api/v1/methods/{method_id}/{variant_id}`: return the full parameter schema for one variant.
+### How suggestions learn from the journal
 
-### Versioned AeroPress Standard recipes
+Studies are scoped to user, method, variant, bean, equipment, and profile version. Publishing a new profile version starts a separate study so different parameter distributions stay separate. Keep previous profile rows available for rendering and replay.
 
-Request a suggestion with `POST /api/v1/optimisation/suggest` and
-`{"method_id":"aeropress","variant_id":"aeropress_standard"}`. The response includes
-`suggested_params` and the `profile_version` that produced them.
+An AeroPress Standard study starts with the profile defaults once. TPE uses random startup suggestions until the study has five completed trials, then uses observed scores to guide sampling. A score of 0–10 reaches the study when you submit feedback or explicitly run warm start. Notes stay in the journal.
 
-- **Render** with `GET /api/v1/recipes/render`, the same method and variant, the version, and
-  `params` set to the suggestion parameters encoded as a JSON query value. The response includes
-  the resolved parameters and timer steps. Rendering fills missing fields from the selected
-  profile's defaults.
-- **Log** with `POST /api/v1/brews`. Use `method: "aeropress"`,
-  `variant_id: "aeropress_standard"`, the suggestion's `profile_version`, the full recipe as
-  `parameters`, and the actual `brewed_at` timestamp. A canonical recipe with no version uses
-  the latest profile. Pass the returned version to replay an older recipe.
-- **Legacy** AeroPress brew payloads still use fields such as `grind_size`, `water_temp`, and
-  `brew_time_sec`. They retain the submitted values and have a null `profile_version`.
-  Omitting the variant on the legacy path still selects `aeropress_inverted`. Select
-  `aeropress_standard` explicitly for new versioned writes.
+Call `POST /optimisation/warm_start` with a study context and optional `limit` to credit compatible, successful, scored historical brews. The response reports scanned, added, and skipped records with reasons. A brew already credited in the study is skipped. Legacy settings remain readable even when they cannot be mapped safely to a versioned recipe.
 
-Create a new profile row when changing a published recipe schema. Keep the previous version
-available for existing brews and suggestions.
+`GET /optimisation/insights?study_key=...` returns completed trial count and parameter importance when enough informative trials exist.
 
-## CLI examples
+### Brew history and legacy clients
+
+`GET /brews` retains its list response if pagination is omitted. Add `page` or `page_size` for a paginated result and `include_total=true` to include a count. Filter by `method`, `variant_id`, `bean_id`, `equipment_id`, `brewed_from`, or `brewed_to`. Use the literal `none` for an unassigned bean or equipment in history. Sort by `date` or `score`.
+
+`POST /brews` can log standalone canonical brews. Include explicit method, variant, profile version, full parameters, and brew time. Legacy fields such as `grind_size`, `water_temp`, and `brew_time_sec` remain accepted on the legacy route and are stored with a null profile version. Historical CSV data is kept in its original schema where timing or grinder scales cannot be inferred.
+
+## Local CLI and CSV
+
+Use the CLI for trusted filesystem imports and exports. Find each command's arguments with `--help`.
+Replace `USER_UUID` with the ID printed by the user creation command.
+
 ```bash
 coffee db migrate
-coffee user create --email me@example.com --password secret
-coffee brew add --user-id <uuid> --method aeropress --brewed-at 2026-01-01T10:00:00+00:00 --parameters-json '{"grind_size":10,"water_temp":90.0,"brew_time_sec":120}'
-coffee optimise suggest --user-id <uuid> --method-id aeropress --variant-id aeropress_standard
-coffee import csv --user-id <uuid> --method aeropress --data ./aeropress.data.csv --meta ./aeropress.meta.csv
-coffee export csv --user-id <uuid> --out ./exports
+coffee user create --email brewer@example.com --password local-example-password
+coffee brew list --user-id USER_UUID
+coffee import csv USER_UUID ./aeropress.data.csv --method aeropress --variant-id aeropress_standard
+coffee export csv USER_UUID ./exports
 ```
 
-## Optimisation lifecycle
-1. Create/ensure a deterministic `StudyContext` and key: `u:{user_id}|m:{method_id}|v:{variant_id}|b:{bean|none}|e:{equipment|none}`.
-2. Request suggestion via ask flow (`study.ask` + method profile distributions) and persist identifiers (`id`, `study_key`, `trial_number`, suggested params).
-3. Brew with suggested params and record a score.
-4. Apply suggestion via tell flow (`study.tell`) with score validation (`0.0..10.0`) and trial/study existence checks.
-5. Apply is explicitly non-idempotent: a suggestion can be applied once and subsequent applies return `suggestion_already_applied`.
+CSV imports assign a legacy variant and deduplicate previously seen rows. Path-based HTTP CSV routes are disabled by default and in production. The CLI remains available to trusted operators.
 
-## Legacy CSV import notes
-- Existing files in repo (e.g. `aeropress.data.csv`) can be imported via API or CLI.
-- Unknown columns are preserved in `extra_data`.
-- Repeat imports are idempotent by deterministic brew hash.
+## Deployment and data
 
+Set `DATABASE_URL`, `APP_ENV=production`, and a strong `JWT_SECRET` for deployment. Configure
+allowed origins if using a separate browser origin, and deploy behind TLS and rate limiting.
+See the [deployment runbook](docs/operations.md) and [.env.example](.env.example) for configuration.
 
+Coffee uses `coffee_alembic_version` and Optuna uses `alembic_version`. Back up the entire database before migrating so brew data and trials stay together. `alembic upgrade head` adopts a recognised Coffee revision from the older shared table. If you previously created a development SQLite database directly from ORM models, keep that file for export and point Alembic at a fresh file. Downgrades can remove profile version, feedback, actual-parameter, or study metadata introduced in later revisions.
 
-### List endpoint pagination
-- Supported on list endpoints (`/brews`, `/beans`, `/equipment`, `/recipes`, `/users`).
-- Query params:
-  - `page` (default: `1` when pagination is requested)
-  - `page_size` (default: `20` when pagination is requested, max: `100`)
-  - `include_total` (default: `false`)
-- Backwards compatibility: if `page`/`page_size` are omitted, endpoints return the original array response.
+## Checks
 
-### Brew list filtering/sorting
-- `/api/v1/brews` also supports:
- - `method`
-  - `variant_id`
-  - `brewed_from` / `brewed_to` (ISO-8601 datetime)
-  - `sort_by` (`date` or `score`)
-  - `sort_order` (`asc` or `desc`)
-
-## Quality checks
 ```bash
 make lint
-make format
 make test
 ```
 
-Migration tests run on SQLite by default. Set `COFFEE_TEST_POSTGRES_URL` to a dedicated PostgreSQL 16
-test server and a role with permission to create temporary databases to run the same checks on
-PostgreSQL. CI supplies this server automatically.
-
-### Pre-commit
-```bash
-pre-commit install
-pre-commit run --all-files
-```
-
-## Troubleshooting
-- If `alembic upgrade head` fails with `failed to resolve host 'postgres'`, your local shell is using a Docker-only DB URL.
-  - Fix by setting `DATABASE_URL=sqlite:///./coffee.db` (quickest) or `...@localhost:5432/...` for local Postgres.
-
-- If Optuna reports schema/runtime compatibility errors, upgrade dependency (`pip install -U optuna`) and keep `OPTUNA_SKIP_COMPATIBILITY_CHECK=true` for mixed/local legacy DBs.
+SQLite migration tests run by default. Set `COFFEE_TEST_POSTGRES_URL` to a dedicated PostgreSQL 16 test server and a role that can create temporary databases to run the corresponding PostgreSQL cases. CI supplies this server.

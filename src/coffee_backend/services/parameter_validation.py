@@ -65,10 +65,9 @@ def validate_method_parameters(
                     fields={name: f"must be between {rules['min']} and {rules['max']}"},
                 )
 
-        elif value_type == "categorical":
-            if value not in rules["choices"]:
-                raise ValidationError(
-                    f"{name} invalid choice",
-                    code="invalid_parameter_choice",
-                    fields={name: f"must be one of {rules['choices']}"},
-                )
+        elif value_type == "categorical" and value not in rules["choices"]:
+            raise ValidationError(
+                f"{name} invalid choice",
+                code="invalid_parameter_choice",
+                fields={name: f"must be one of {rules['choices']}"},
+            )

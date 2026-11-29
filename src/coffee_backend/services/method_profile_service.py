@@ -5,6 +5,13 @@ from coffee_backend.core.exceptions import NotFoundError
 from coffee_backend.db.models.method_profile import MethodProfile
 
 MethodProfilePayload = dict[str, object]
+PROFILE_RECIPE_VARIANTS = frozenset(
+    {
+        ("aeropress", "aeropress_standard"),
+        ("aeropress", "aeropress_inverted"),
+        ("v60", "v60_default"),
+    }
+)
 
 INITIAL_METHOD_PROFILES: list[MethodProfilePayload] = [
     {

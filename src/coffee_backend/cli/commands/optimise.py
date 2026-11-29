@@ -43,4 +43,9 @@ def apply(
         s = OptimisationService(db, settings=settings).apply(
             user_id, suggestion_id, brew_id, score, failed
         )
-        typer.echo(f"Applied suggestion {s.id}")
+        if s.feedback_status == "pending":
+            typer.echo(f"Feedback pending for suggestion {s.id}. Retry the same command.")
+        elif s.feedback_status == "ineligible":
+            typer.echo(f"Saved brew {s.brew_id}. Its settings are ineligible for optimisation.")
+        else:
+            typer.echo(f"Applied suggestion {s.id}")
