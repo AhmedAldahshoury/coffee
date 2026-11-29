@@ -67,6 +67,7 @@ def create_study(
         bean_id=study_context.bean_id,
         equipment_id=study_context.equipment_id,
         profile_version=study_context.profile_version,
+        tasters=study_context.tasters or [],
     )
 
 

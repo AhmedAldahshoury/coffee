@@ -61,12 +61,13 @@ def reconcile_feedback(
     trials = study.get_trials(deepcopy=False)
     original = next(trial for trial in trials if trial.number == suggestion.trial_number)
     kind = suggestion.feedback_kind
+    values = suggestion.feedback_values
+    if values is None and suggestion.feedback_objective is not None:
+        values = [suggestion.feedback_objective]
     if kind == "original":
         if original.state == TrialState.RUNNING:
-            study.tell(original.number, suggestion.feedback_objective)
-        elif (
-            original.state != TrialState.COMPLETE or original.value != suggestion.feedback_objective
-        ):
+            study.tell(original.number, values)
+        elif original.state != TrialState.COMPLETE or original.values != values:
             raise RuntimeError("The original trial has a conflicting outcome")
         return original.number
 
@@ -93,7 +94,7 @@ def reconcile_feedback(
             create_trial(
                 params=suggestion.actual_params,
                 distributions=distributions,
-                value=suggestion.feedback_objective,
+                values=values,
                 user_attrs={
                     OBSERVATION_BREW_ATTR: str(suggestion.brew_id),
                     OBSERVATION_SUGGESTION_ATTR: suggestion_key,
@@ -108,7 +109,7 @@ def reconcile_feedback(
     if (
         existing.state != TrialState.COMPLETE
         or existing.params != suggestion.actual_params
-        or existing.value != suggestion.feedback_objective
+        or existing.values != values
     ):
         raise RuntimeError("The replacement trial has a conflicting outcome")
     return existing.number

@@ -9,18 +9,7 @@ from coffee_backend.db.models.common import TimestampMixin, UUIDMixin
 
 class StudyContext(Base, UUIDMixin, TimestampMixin):
     __tablename__ = "study_contexts"
-    __table_args__ = (
-        UniqueConstraint(
-            "user_id",
-            "method_id",
-            "variant_id",
-            "bean_id",
-            "equipment_id",
-            "profile_version",
-            name="uq_study_context_scope",
-        ),
-        UniqueConstraint("study_key", name="uq_study_context_study_key"),
-    )
+    __table_args__ = (UniqueConstraint("study_key", name="uq_study_context_study_key"),)
 
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
@@ -33,6 +22,7 @@ class StudyContext(Base, UUIDMixin, TimestampMixin):
     )
     study_key: Mapped[str] = mapped_column(String(255), index=True)
     profile_version: Mapped[int] = mapped_column(default=1, server_default="1")
+    tasters: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
 
     user = relationship("User", back_populates="study_contexts")
     suggestions = relationship("Suggestion", back_populates="study_context")
@@ -61,6 +51,7 @@ class Suggestion(Base, UUIDMixin, TimestampMixin):
     feedback_fingerprint: Mapped[str | None] = mapped_column(String(64))
     feedback_kind: Mapped[str | None] = mapped_column(String(20))
     feedback_objective: Mapped[float | None] = mapped_column(Float())
+    feedback_values: Mapped[list[float] | None] = mapped_column(JSON())
 
     user = relationship("User", back_populates="suggestions")
     study_context = relationship("StudyContext", back_populates="suggestions")
@@ -80,3 +71,7 @@ class Suggestion(Base, UUIDMixin, TimestampMixin):
     @property
     def equipment_id(self) -> uuid.UUID | None:
         return self.study_context.equipment_id
+
+    @property
+    def tasters(self) -> list[str]:
+        return self.study_context.tasters or []

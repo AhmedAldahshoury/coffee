@@ -26,7 +26,7 @@ class BrewCreate(BaseModel):
 
 
 class BrewRead(TimestampedSchema, BrewCreate):
-    pass
+    taster_scores: dict[str, float | None] | None = None
 
 
 class BrewListResponse(BaseModel):
@@ -40,3 +40,15 @@ class BestRecipeResponse(BaseModel):
     brew: BrewRead | None
     repeat_count: int
     score_stddev: float | None
+
+
+class TasterFavorite(BaseModel):
+    name: str
+    score: float
+    brew: BrewRead
+
+
+class TastingRecipes(BaseModel):
+    favorites: list[TasterFavorite]
+    candidates: list[BrewRead]
+    recent: list[BrewRead]

@@ -86,6 +86,11 @@
                   <button id="add-equipment" class="text-button with-plus" type="button">Add equipment</button>
                 </div>
               </div>
+              <label class="field taster-setup" for="tasters">
+                Who’s tasting?
+                <input id="tasters" type="text" placeholder="Ahmed, Raafat, David" maxlength="780">
+                <span class="field-help">Enter names separated by commas to score the brew for each person.</span>
+              </label>
               <details id="locks" class="locks">
                 <summary>Lock variables for the next suggestion</summary>
                 <fieldset id="lock-fields" class="form-grid">
@@ -121,12 +126,16 @@
                   <div id="actual-fields" class="form-grid"></div>
                 </details>
                 <div class="result-inputs">
-                  <label class="field" for="score">
+                  <label id="solo-score" class="field" for="score">
                     Taste score out of 10
                     <input id="score" type="number" min="0" max="10" step="any" inputmode="decimal" required>
                   </label>
                   <label class="check" for="failed"><input id="failed" type="checkbox"> Brew failed</label>
                 </div>
+                <fieldset id="taster-scores" class="form-grid taster-scores" hidden>
+                  <legend>Individual taste scores out of 10</legend>
+                  <div id="taster-score-fields" class="form-grid"></div>
+                </fieldset>
                 <label class="field" for="comments">
                   Tasting notes <span class="label-detail">optional</span>
                   <textarea id="comments" rows="3" maxlength="2000"></textarea>

@@ -214,6 +214,117 @@ def test_fresh_database_supports_guided_brewing(
         engine.dispose()
 
 
+def test_tasting_uses_individual_scores_for_groups_and_single_tasters(
+    migrated_url: str, migration_config: Config
+) -> None:
+    command.upgrade(migration_config, "head")
+    settings = Settings(database_url=migrated_url, optuna_skip_compatibility_check=False)
+    with TestClient(create_app(settings)) as client:
+        credentials = {"email": "tasting@example.com", "password": "test-password"}
+        assert client.post("/api/v1/auth/register", json=credentials).status_code == 201
+        login = client.post("/api/v1/auth/login", json=credentials)
+        auth = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        bean = client.post("/api/v1/beans", json={"name": "Shared coffee"}, headers=auth).json()
+        gear = client.post("/api/v1/equipment", json={"method": "aeropress"}, headers=auth).json()
+        context = {
+            "method_id": "aeropress",
+            "variant_id": "aeropress_standard",
+            "bean_id": bean["id"],
+            "equipment_id": gear["id"],
+        }
+
+        def suggest(tasters, **options):
+            response = client.post(
+                "/api/v1/optimisation/suggest",
+                headers=auth,
+                json={**context, "tasters": tasters, **options},
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        group = ["David", "Ahmed", "Raafat"]
+        first = suggest(group)
+        assert first["tasters"] == ["Ahmed", "David", "Raafat"]
+        options = {
+            "parameters": first["suggested_params"],
+            "brewed_at": "2026-02-20T10:00:00Z",
+        }
+        first_url = f"/api/v1/optimisation/suggestions/{first['id']}/submit"
+        scalar = client.post(first_url, json=options | {"score": 8}, headers=auth)
+        assert scalar.status_code == 422
+        incomplete = client.post(
+            first_url, json=options | {"taster_scores": {"Ahmed": 9}}, headers=auth
+        )
+        assert incomplete.status_code == 422
+        first_scores = {"Ahmed": 9, "Raafat": 8, "David": 5}
+        recorded = client.post(
+            first_url, json=options | {"taster_scores": first_scores}, headers=auth
+        )
+        assert recorded.status_code == 200, recorded.text
+        first_brew = recorded.json()["brew_id"]
+        assert recorded.json()["credited_trial_number"] == first["trial_number"]
+        replayed = client.post(
+            first_url,
+            json=options | {"taster_scores": {"david": 5, "ahmed": 9, "raafat": 8}},
+            headers=auth,
+        )
+        assert replayed.json() == recorded.json()
+        brew = client.get(f"/api/v1/brews/{first_brew}", headers=auth).json()
+        assert brew["taster_scores"] == first_scores
+        assert brew["score"] is None
+
+        second = suggest(["raafat", "DAVID", "ahmed"])
+        assert second["study_key"] == first["study_key"]
+        actual = second["suggested_params"].copy()
+        actual["water_g"] = 245 if actual["water_g"] != 245 else 250
+        second_scores = {"Ahmed": 5, "Raafat": 7, "David": 10}
+        updated = client.post(
+            f"/api/v1/optimisation/suggestions/{second['id']}/submit",
+            json=options | {"parameters": actual, "taster_scores": second_scores},
+            headers=auth,
+        )
+        assert updated.status_code == 200, updated.text
+        second_brew = updated.json()["brew_id"]
+        new_trial_number = updated.json()["credited_trial_number"]
+        assert new_trial_number != second["trial_number"]
+
+        results = client.get(
+            "/api/v1/analytics/tasting-recipes", params={**context, "tasters": group}, headers=auth
+        )
+        assert results.status_code == 200, results.text
+        favorites = {entry["name"]: entry["brew"]["id"] for entry in results.json()["favorites"]}
+        assert favorites == {"Ahmed": first_brew, "David": second_brew, "Raafat": first_brew}
+        assert {brew["id"] for brew in results.json()["candidates"]} == {first_brew, second_brew}
+
+        ahmed = suggest(["ahmed"], repeat_brew_id=first_brew)
+        assert ahmed["suggested_params"] == first["suggested_params"]
+        subset = suggest(["David", "Ahmed"])
+        assert len({first["study_key"], ahmed["study_key"], subset["study_key"]}) == 3
+
+    storage = optuna.storages.RDBStorage(migrated_url)
+    try:
+        study = optuna.load_study(study_name=first["study_key"], storage=storage)
+        assert study.metric_names == ["Ahmed", "David", "Raafat"]
+        assert study.trials[first["trial_number"]].values == [9, 5, 8]
+        assert study.trials[second["trial_number"]].state == optuna.trial.TrialState.FAIL
+        assert study.trials[new_trial_number].values == [5, 10, 7]
+        assert study.trials[new_trial_number].params == actual
+        assert {trial.number for trial in study.best_trials} == {
+            first["trial_number"],
+            new_trial_number,
+        }
+        for suggestion, expected in [
+            (ahmed, [(5.0,), (9.0,)]),
+            (subset, [(5.0, 10.0), (9.0, 5.0)]),
+        ]:
+            seeded = optuna.load_study(study_name=suggestion["study_key"], storage=storage)
+            assert (
+                sorted(tuple(trial.values) for trial in seeded.trials if trial.values) == expected
+            )
+    finally:
+        storage.engine.dispose()
+
+
 @pytest.mark.parametrize("start_revision", ["0002_method_profiles", "0003_study_contexts"])
 def test_upgrade_preserves_legacy_brews_and_trials(
     migrated_url: str, migration_config: Config, start_revision: str

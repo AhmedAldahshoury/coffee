@@ -4,6 +4,7 @@ const controls = {
   variant: byId("variant"),
   bean: byId("bean"),
   equipment: byId("equipment"),
+  tasters: byId("tasters"),
   recipe: byId("get-recipe"),
   repeat: byId("repeat-best"),
   score: byId("score"),
@@ -155,13 +156,15 @@ function currentContext() {
     variant_id: variant?.value,
     bean_id: controls.bean.value || null,
     equipment_id: controls.equipment.value || null,
+    tasters: controls.tasters.value.split(",").map((name) => name.trim()).filter(Boolean),
   };
 }
 
 function contextQuery(context, { unassigned = false } = {}) {
   const query = new URLSearchParams();
   for (const [name, value] of Object.entries(context)) {
-    if (value != null) query.set(name, value);
+    if (Array.isArray(value)) value.forEach((item) => query.append(name, item));
+    else if (value != null) query.set(name, value);
     else if (unassigned) query.set(name, "none");
   }
   return query;
@@ -179,6 +182,7 @@ function fillSelect(select, options, selected, placeholder) {
 }
 
 function applyContext(context = {}) {
+  controls.tasters.value = (context.tasters ?? []).join(", ");
   const selectedVariant = context.variant_id || "aeropress_standard";
   fillSelect(controls.variant, state.catalog.variants, selectedVariant);
   fillSelect(controls.bean, state.catalog.beans.map((bean) => ({
@@ -295,10 +299,13 @@ async function openWorkspace() {
 function updateSetupControls() {
   const active = Boolean(state.draft);
   for (const control of [
-    controls.variant, controls.bean, controls.equipment, controls.recipe,
+    controls.variant, controls.bean, controls.equipment, controls.tasters, controls.recipe,
     byId("add-bean"), byId("add-equipment"), byId("lock-fields"),
   ]) control.disabled = active || state.busy;
   controls.repeat.disabled = !canRepeat();
+  document.querySelectorAll("[data-tasting-repeat]").forEach((button) => {
+    button.disabled = !canRepeat();
+  });
   byId("setup-locked").hidden = !active;
   byId("setup-locked").textContent = state.draft && isCompleted(state.draft.suggestion) ? "Brew saved" : "In progress";
   byId("setup-hint").textContent = active || state.busy ? "" : "A recipe uses the selected coffee and equipment.";
@@ -308,6 +315,7 @@ async function refreshContext() {
   const context = currentContext();
   if (!context.method_id) return;
   const revision = ++state.contextRevision;
+  const tasting = context.tasters.length > 0;
   const historyQuery = contextQuery(context, { unassigned: true });
   historyQuery.delete("method_id");
   historyQuery.set("method", context.method_id);
@@ -318,17 +326,21 @@ async function refreshContext() {
   controls.repeat.hidden = true;
   const [profile, best, history] = await Promise.allSettled([
     getProfile(context),
-    request(`/analytics/best-recipe?${contextQuery(context)}`),
-    request(`/brews?${historyQuery}`),
+    request(`/analytics/${tasting ? "tasting-recipes" : "best-recipe"}?${contextQuery(context)}`),
+    tasting ? Promise.resolve(null) : request(`/brews?${historyQuery}`),
   ]);
   if (revision !== state.contextRevision) return;
   state.profile = profile.status === "fulfilled" ? profile.value : null;
   renderParameterFields(byId("lock-fields"), fieldsFor(state.profile), {}, true);
-  renderBest(best.status === "fulfilled" ? best.value : null);
+  byId("best-heading").textContent = tasting ? "Tasting results" : "Highest-rated brew";
+  if (tasting) renderTastingRecipes(best.status === "fulfilled" ? best.value : null, context.tasters);
+  else renderBest(best.status === "fulfilled" ? best.value : null);
   if (best.status === "rejected") {
     byId("best-recipe").replaceChildren(make("p", "muted", best.reason.message));
   }
-  if (history.status === "fulfilled") {
+  if (tasting) {
+    renderHistory(best.status === "fulfilled" ? best.value.recent : []);
+  } else if (history.status === "fulfilled") {
     renderHistory(history.value.items ?? history.value);
   } else {
     byId("brew-history").replaceChildren(make("p", "muted", history.reason.message));
@@ -491,6 +503,7 @@ async function recoverDraft() {
         variant_id: refreshed.variant_id,
         bean_id: refreshed.bean_id,
         equipment_id: refreshed.equipment_id,
+        tasters: refreshed.tasters ?? [],
       };
       applyContext(draft.context);
     }
@@ -523,6 +536,7 @@ async function showDraft({ focus = false } = {}) {
     draft.actual ?? suggestion.suggested_params, false,
   );
   controls.score.value = draft.score ?? "";
+  renderTasterScores(suggestion.tasters ?? [], draft.tasterScores ?? {});
   controls.failed.checked = draft.failed ?? false;
   controls.comments.value = draft.comments ?? "";
   byId("actual").open = Boolean(draft.edited);
@@ -647,8 +661,31 @@ function timerControls(seconds, step) {
 }
 
 function updateScoreField() {
-  controls.score.disabled = controls.failed.checked;
-  controls.score.required = !controls.failed.checked;
+  const individual = Boolean(state.draft?.suggestion.tasters?.length);
+  byId("solo-score").hidden = individual;
+  byId("taster-scores").hidden = !individual;
+  controls.score.disabled = individual || controls.failed.checked;
+  controls.score.required = !controls.score.disabled;
+  byId("taster-scores").disabled = !individual || controls.failed.checked;
+}
+
+function renderTasterScores(tasters, values) {
+  const fields = tasters.map((name, index) => {
+    const label = make("label", "field", name);
+    const input = make("input");
+    input.id = `taster-score-${index}`;
+    input.dataset.taster = name;
+    input.type = "number";
+    input.min = "0";
+    input.max = "10";
+    input.step = "any";
+    input.inputMode = "decimal";
+    input.required = true;
+    input.value = values[name] ?? "";
+    label.append(input);
+    return label;
+  });
+  byId("taster-score-fields").replaceChildren(...fields);
 }
 
 function rememberResultFields() {
@@ -656,6 +693,10 @@ function rememberResultFields() {
   if (!draft || draft.payload) return;
   draft.actual = parameterValues(byId("actual-fields"));
   draft.score = controls.score.value;
+  draft.tasterScores = Object.fromEntries(
+    [...byId("taster-score-fields").querySelectorAll("input")]
+      .map((input) => [input.dataset.taster, input.value]),
+  );
   draft.failed = controls.failed.checked;
   draft.comments = controls.comments.value;
   draft.edited = byId("actual").open;
@@ -663,14 +704,16 @@ function rememberResultFields() {
 }
 
 function updateResultControls() {
-  const { suggestion, payload } = state.draft;
+  const { suggestion, payload, failed } = state.draft;
   const done = isCompleted(suggestion);
   byId("result-fields").disabled = Boolean(payload) || done;
   controls.submit.hidden = done;
   controls.submit.textContent = payload ? "Retry saving brew" : "Save brew";
   byId("continue-brew").hidden = !done;
   if (done) {
-    const explanation = suggestion.feedback_status === "ineligible"
+    const explanation = failed && suggestion.tasters?.length
+      ? "Failed brew saved in the tasting history."
+      : suggestion.feedback_status === "ineligible"
       ? "Brew saved to your journal. These settings are outside the study and won’t influence suggestions."
       : "Brew saved. Your next suggestions can use this result.";
     notice("result-notice", explanation);
@@ -685,10 +728,16 @@ async function submitResult(event) {
   if (!draft || isCompleted(draft.suggestion) || controls.submit.disabled) return;
   if (!draft.payload) {
     rememberResultFields();
+    const individual = Boolean(draft.suggestion.tasters?.length);
     draft.payload = {
       parameters: draft.actual,
       brewed_at: new Date().toISOString(),
-      score: draft.failed ? null : Number(draft.score),
+      score: draft.failed || individual ? null : Number(draft.score),
+      ...(individual && !draft.failed ? {
+        taster_scores: Object.fromEntries(
+          Object.entries(draft.tasterScores).map(([name, value]) => [name, Number(value)]),
+        ),
+      } : {}),
       failed: draft.failed,
       comments: draft.comments.trim() || null,
       profile_version: draft.suggestion.profile_version ?? null,
@@ -743,6 +792,44 @@ function renderBest(best) {
   target.replaceChildren(score, ...(stats.length ? [make("p", "muted", stats.join(" · "))] : []), values);
 }
 
+function ratingSummary(scores) {
+  return Object.entries(scores ?? {}).filter(([, score]) => score != null)
+    .map(([name, score]) => `${name} ${numberFormat.format(score)}`).join(" · ");
+}
+
+function tastingRecipe(label, brew) {
+  const details = make("details", "tasting-recipe");
+  const title = make("summary", "", label);
+  const values = make("dl", "recipe-values");
+  renderValues(values, brew.parameters);
+  const repeat = make("button", "button inverse", "Brew this recipe");
+  repeat.type = "button";
+  repeat.dataset.tastingRepeat = "";
+  repeat.disabled = !canRepeat();
+  repeat.addEventListener("click", () => {
+    if (!canRepeat()) return;
+    if (state.draft) beginNewPlan();
+    requestRecipe(brew.id);
+  });
+  details.append(title, values, repeat);
+  return details;
+}
+
+function renderTastingRecipes(result, tasters) {
+  state.best = null;
+  controls.repeat.hidden = true;
+  const target = byId("best-recipe");
+  const cards = (result?.favorites ?? []).map(({ name, score, brew }) =>
+    tastingRecipe(`${name}’s highest score · ${numberFormat.format(score)} / 10`, brew),
+  );
+  if (!cards.length) cards.push(make("p", "muted", "Individual scores will show up after a tasting."));
+  if (tasters.length > 1 && result?.candidates.length) {
+    cards.push(make("h3", "", "Recipes to compare"));
+    result.candidates.forEach((brew) => cards.push(tastingRecipe(ratingSummary(brew.taster_scores), brew)));
+  }
+  target.replaceChildren(...cards);
+}
+
 function renderHistory(brews) {
   const history = byId("brew-history");
   if (!brews.length) {
@@ -759,7 +846,9 @@ function renderHistory(brews) {
     time.dateTime = brew.brewed_at;
     details.append(time);
     if (brew.comments) details.append(make("span", "history-note", brew.comments));
-    const summary = brew.status === "failed" ? "Failed" : brew.score == null ? "Unscored" : `${numberFormat.format(brew.score)} / 10`;
+    const summary = brew.status === "failed" ? "Failed" : brew.taster_scores
+      ? ratingSummary(brew.taster_scores)
+      : brew.score == null ? "Unscored" : `${numberFormat.format(brew.score)} / 10`;
     row.append(details, make("span", "history-score", summary));
     list.append(row);
   }
@@ -818,7 +907,7 @@ byId("setup-form").addEventListener("submit", (event) => {
   event.preventDefault();
   requestRecipe();
 });
-for (const control of [controls.variant, controls.bean, controls.equipment]) {
+for (const control of [controls.variant, controls.bean, controls.equipment, controls.tasters]) {
   control.addEventListener("change", () => {
     if (control === controls.variant) applyContext(currentContext());
     saveContext();

@@ -29,6 +29,7 @@ class Brew(Base, UUIDMixin, TimestampMixin):
     extra_data: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
     brewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    taster_scores: Mapped[dict[str, float | None] | None] = mapped_column(JSON(none_as_null=True))
     status: Mapped[BrewStatus] = mapped_column(Enum(BrewStatus), default=BrewStatus.OK)
     comments: Mapped[str | None] = mapped_column(Text, nullable=True)
     tags: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)

@@ -8,8 +8,14 @@ from coffee_backend.db.models.bean import Bean
 from coffee_backend.db.models.brew import Brew
 from coffee_backend.db.models.enums import BrewStatus
 from coffee_backend.db.models.equipment import Equipment
-from coffee_backend.schemas.brew import BestRecipeResponse, BrewRead
+from coffee_backend.schemas.brew import BestRecipeResponse, BrewRead, TasterFavorite, TastingRecipes
+from coffee_backend.schemas.tasting import taster_key, tasting_values
 from coffee_backend.services.ownership import require_owned_reference
+
+
+def _dominates(left: list[float], right: list[float]) -> bool:
+    pairs = list(zip(left, right, strict=True))
+    return all(a >= b for a, b in pairs) and any(a > b for a, b in pairs)
 
 
 class AnalyticsService:
@@ -77,3 +83,54 @@ class AnalyticsService:
             .order_by(func.date(Brew.brewed_at))
         ).all()
         return [{"date": str(day), "avg_score": float(avg)} for day, avg in rows if day is not None]
+
+    def tasting_recipes(
+        self,
+        user_id: UUID,
+        method_id: str,
+        variant_id: str,
+        bean_id: UUID | None,
+        equipment_id: UUID | None,
+        tasters: list[str],
+    ) -> TastingRecipes:
+        require_owned_reference(self.db, Bean, user_id, bean_id)
+        require_owned_reference(self.db, Equipment, user_id, equipment_id)
+        observations = self.db.scalars(
+            select(Brew)
+            .where(
+                Brew.user_id == user_id,
+                Brew.method == method_id,
+                Brew.variant_id == variant_id,
+                Brew.bean_id == bean_id,
+                Brew.equipment_id == equipment_id,
+                Brew.profile_version.is_not(None),
+                Brew.taster_scores.is_not(None),
+            )
+            .order_by(Brew.brewed_at.desc(), Brew.id)
+        )
+        requested = {taster_key(name) for name in tasters}
+        favorites: dict[str, TasterFavorite] = {}
+        front: list[tuple[Brew, list[float]]] = []
+        recent: list[BrewRead] = []
+        for brew in observations:
+            keys = {taster_key(name) for name in (brew.taster_scores or {})}
+            if len(recent) < 8 and requested.issubset(keys):
+                recent.append(BrewRead.model_validate(brew))
+            if brew.status != BrewStatus.OK:
+                continue
+
+            for name in tasters:
+                value = tasting_values(brew.taster_scores, [name])
+                if value and (name not in favorites or value[0] > favorites[name].score):
+                    favorites[name] = TasterFavorite(
+                        name=name, score=value[0], brew=BrewRead.model_validate(brew)
+                    )
+            values = tasting_values(brew.taster_scores, tasters)
+            if values is not None and not any(_dominates(old, values) for _, old in front):
+                front = [(row, old) for row, old in front if not _dominates(values, old)]
+                front.append((brew, values))
+        return TastingRecipes(
+            favorites=[favorites[name] for name in tasters if name in favorites],
+            candidates=[BrewRead.model_validate(brew) for brew, _ in front[:20]],
+            recent=recent,
+        )

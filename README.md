@@ -26,6 +26,28 @@ PostgreSQL storage and a gateway for DSM's HTTPS reverse proxy.
 
 All paths below are relative to `/api/v1`. Private endpoints accept `Authorization: Bearer <access_token>`.
 
+### Brew for named tasters
+
+Enter names such as **Ahmed, Raafat, David** in **Who’s tasting?**, get one recipe, and brew
+one batch. The signed-in brewer enters a separate score from 0 to 10 for each person and
+saves the batch once. Use the same names for future tastings. Matching ignores case and
+the order of the names.
+
+Optuna stores one objective per selected taster. Later, enter one name to see that person's
+highest-rated recipe and request a suggestion for them, or enter several names to see
+recipes worth comparing for that group. Where tastes disagree, a recipe appears in the
+group comparison if no other logged recipe scored at least as high for everyone and
+higher for someone. Each group study can use earlier brews with scores for all selected
+people, even if other tasters were also present. Keep the coffee, equipment, and method
+consistent when comparing recipes.
+
+For API use, include `"tasters":["Ahmed","Raafat","David"]` in the suggestion request.
+Submit `"taster_scores":{"Ahmed":9,"Raafat":8,"David":5}` with your actual recipe.
+Read per-person favorites and group candidates from `GET /analytics/tasting-recipes`,
+passing each name as a separate `tasters` query parameter along with the brewing context.
+
+### Standard brew workflow
+
 1. Register with `POST /auth/register`, then get an `access_token` from `POST /auth/login`. Both accept JSON such as `{"email":"brewer@example.com","password":"local-example-password"}`.
 2. Optionally create or choose a bean with `POST /beans` or `GET /beans`. A new bean needs a `name`. Equipment is optional and uses `/equipment`.
 3. Call `POST /optimisation/suggest` with `{"method_id":"aeropress","variant_id":"aeropress_standard"}`. Include the chosen `bean_id` and `equipment_id` if you have them. Keep the returned `id`, `study_key`, `profile_version`, and `suggested_params`.
