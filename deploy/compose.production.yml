@@ -13,6 +13,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Set the production JWT signing secret}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       OPTUNA_SKIP_COMPATIBILITY_CHECK: "false"
+      ALLOW_PUBLIC_REGISTRATION: ${ALLOW_PUBLIC_REGISTRATION:-true}
 
   gateway:
     image: nginx:stable-alpine

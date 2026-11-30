@@ -633,3 +633,65 @@ def test_upgrade_preserves_legacy_brews_and_trials(
             storage.engine.dispose()
     finally:
         engine.dispose()
+
+
+def test_upgrade_adds_admin_rights_and_keeps_one_active_admin(
+    migrated_url: str, migration_config: Config
+) -> None:
+    from jose import jwt
+
+    from coffee_backend.cli.db import get_cli_db_session
+    from coffee_backend.services.account_admin import AccountAdminService
+
+    command.upgrade(migration_config, "0011_shared_brews")
+    settings = Settings(database_url=migrated_url)
+    engine = sa.create_engine(migrated_url)
+    ids = [uuid4(), uuid4()]
+    try:
+        with engine.begin() as connection:
+            users = reflect_tables(connection, "users").tables["users"]
+            connection.execute(
+                users.insert(),
+                [
+                    {"id": user_id, "email": f"user{index}@example.com", "hashed_password": "hash"}
+                    for index, user_id in enumerate(ids)
+                ],
+            )
+        command.upgrade(migration_config, "head")
+    finally:
+        engine.dispose()
+
+    def legacy_headers(user_id):
+        token = jwt.encode(
+            {"sub": str(user_id), "exp": datetime(2099, 1, 1, tzinfo=timezone.utc)},
+            settings.jwt_secret,
+            algorithm=settings.jwt_algorithm,
+        )
+        return {"Authorization": f"Bearer {token}"}
+
+    with TestClient(create_app(settings)) as client:
+        headers = [legacy_headers(user_id) for user_id in ids]
+        for header in headers:
+            assert client.get("/api/v1/auth/me", headers=header).json()["role"] == "member"
+            assert client.get("/api/v1/admin/users", headers=header).status_code == 403
+        with get_cli_db_session(settings) as db:
+            for index in range(len(ids)):
+                AccountAdminService(db).promote(f"user{index}@example.com")
+
+        def deactivate(index):
+            return client.patch(
+                f"/api/v1/admin/users/{ids[1-index]}",
+                headers=headers[index],
+                json={"is_active": False},
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            statuses = sorted(response.status_code for response in executor.map(deactivate, [0, 1]))
+        # A request that passed initial sign-in is refused under the lock if its actor lost access.
+        assert statuses in ([200, 401], [200, 403])
+        remaining = [
+            header for header in headers if client.get("/api/v1/auth/me", headers=header).is_success
+        ]
+        assert len(remaining) == 1
+        accounts = client.get("/api/v1/admin/users", headers=remaining[0]).json()["items"]
+        assert sum(user["role"] == "admin" and user["is_active"] for user in accounts) == 1

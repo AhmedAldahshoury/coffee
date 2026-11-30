@@ -1,4 +1,5 @@
 import { setupAccountPage } from "./account.js";
+import { setupAdminPage } from "./admin.js";
 
 const API = "/api/v1";
 const SHARED_PAGE_SIZE = 20;
@@ -16,6 +17,8 @@ const controls = {
   submit: byId("submit-result"),
 };
 const STORAGE_PREFIX = "brew-bench:";
+let invitationToken = window.location.pathname === "/join" ? window.location.hash.slice(1) : "";
+let publicRegistration = true;
 const VARIANT_NAMES = {
   aeropress_standard: "AeroPress Standard",
   aeropress_inverted: "AeroPress Inverted",
@@ -151,6 +154,9 @@ async function request(path, { json, form, method, idempotencyKey, image = false
 }
 
 const loadAccountPage = setupAccountPage({ request, byId, make, notice });
+const adminPage = setupAdminPage({
+  request, byId, make, notice, variantName, parameterLabels: PARAMETER_LABELS,
+});
 
 function variantName(variant) {
   return VARIANT_NAMES[variant] ?? variant?.replaceAll("_", " ") ?? "";
@@ -301,6 +307,9 @@ function endSession(message = "") {
   byId("account").hidden = true;
   byId("workspace").hidden = true;
   byId("account-page").hidden = true;
+  byId("admin-page").hidden = true;
+  byId("admin-link").hidden = true;
+  adminPage.reset();
   byId("welcome").hidden = false;
   byId("password").value = "";
   byId("locks").open = false;
@@ -312,25 +321,45 @@ function endSession(message = "") {
 
 function setAuthMode(mode) {
   state.authMode = mode;
+  const invited = mode === "invite";
   const signingUp = mode === "register";
-  byId("auth-heading").textContent = signingUp ? "Create an account" : "Sign in";
-  byId("auth-intro").textContent = signingUp ? "Save your recipes and tasting scores." : "Pick up where you left off.";
-  byId("auth-submit").textContent = signingUp ? "Create account" : "Sign in";
+  const creating = invited || signingUp;
+  byId("auth-heading").textContent = invited ? "Accept invitation" : creating ? "Create an account" : "Sign in";
+  byId("auth-intro").textContent = invited ? "Choose a password for your Brew Bench account." :
+    creating ? "Save your recipes and tasting scores." : "Pick up where you left off.";
+  byId("auth-submit").textContent = creating ? "Create account" : "Sign in";
+  byId("auth-email-label").hidden = invited;
+  byId("email").hidden = invited;
+  byId("email").required = !invited;
+  byId("password").minLength = invited ? 8 : 0;
+  byId("auth-switch").hidden = invited || !publicRegistration;
   byId("auth-question").textContent = signingUp ? "Already have an account?" : "New to Brew Bench?";
   byId("auth-mode").textContent = signingUp ? "Sign in" : "Create account";
-  byId("password").autocomplete = signingUp ? "new-password" : "current-password";
+  byId("password").autocomplete = creating ? "new-password" : "current-password";
 }
 
 async function signIn(event) {
   event.preventDefault();
   const credentials = { email: byId("email").value.trim(), password: byId("password").value };
   const registering = state.authMode === "register";
+  const invited = state.authMode === "invite";
   byId("auth-submit").disabled = true;
   byId("auth-mode").disabled = true;
-  notice("auth-notice", registering ? "Creating your account…" : "Signing in…");
+  notice("auth-notice", registering || invited ? "Creating your account…" : "Signing in…");
   try {
     if (registering) {
       await request("/auth/register", { json: credentials, auth: false });
+      setAuthMode("login");
+    }
+    if (invited) {
+      const joined = await request("/auth/accept-invitation", {
+        json: { token: invitationToken, password: credentials.password },
+        auth: false,
+      });
+      invitationToken = "";
+      credentials.email = joined.email;
+      byId("email").value = joined.email;
+      window.history.replaceState(null, "", "/");
       setAuthMode("login");
     }
     const login = await request("/auth/login", { json: credentials, auth: false });
@@ -347,13 +376,21 @@ async function signIn(event) {
 }
 
 async function openWorkspace() {
-  if (window.location.pathname === "/account") {
+  const page = window.location.pathname;
+  if (page === "/account" || page === "/admin") {
     state.user = await request("/auth/me");
     byId("account-name").textContent = state.user.name ?? state.user.email;
     byId("account").hidden = false;
-    byId("account-page").hidden = false;
+    byId("admin-link").hidden = state.user.role !== "admin";
     byId("welcome").hidden = true;
-    await loadAccountPage();
+    if (page === "/account") {
+      byId("account-page").hidden = false;
+      await loadAccountPage();
+    } else {
+      byId("admin-page").hidden = false;
+      if (state.user.role === "admin") await adminPage.open(state.user);
+      else notice("admin-notice", "Administrator access is required.", true);
+    }
     return;
   }
   const [user, methods, beans, equipment, connections] = await Promise.all([
@@ -376,6 +413,7 @@ async function openWorkspace() {
   applyContext(state.draft?.context ?? readStorage(localStorage, `context:${user.id}`) ?? {});
   byId("account-name").textContent = user.name ?? user.email;
   byId("account").hidden = false;
+  byId("admin-link").hidden = user.role !== "admin";
   byId("workspace").hidden = false;
   byId("welcome").hidden = true;
   notice("workspace-notice", "");
@@ -975,13 +1013,11 @@ function renderBest(best) {
 }
 
 function ratingSummary(brew) {
-  const members = brew.member_scores;
-  return Object.entries(members ?? brew.taster_scores ?? {})
+  const members = Object.entries(brew.member_scores ?? {})
+    .map(([id, score]) => [memberName(id, brew.member_names), score]);
+  return [...members, ...Object.entries(brew.taster_scores ?? {})]
     .filter(([, score]) => score != null)
-    .map(([key, score]) => {
-      const name = members ? memberName(key, brew.member_names) : key;
-      return `${name} ${numberFormat.format(score)}`;
-    })
+    .map(([name, score]) => `${name} ${numberFormat.format(score)}`)
     .join(" · ");
 }
 
@@ -1218,6 +1254,13 @@ controls.repeat.addEventListener("click", () => {
   requestRecipe(state.best.id);
 });
 
-if (state.token) {
+request("/auth/registration", { auth: false }).then((registration) => {
+  publicRegistration = registration.public;
+  byId("auth-switch").hidden = Boolean(invitationToken) || !publicRegistration;
+}).catch(() => {});
+
+if (invitationToken) {
+  setAuthMode("invite");
+} else if (state.token) {
   openWorkspace().catch((error) => notice("auth-notice", error.message, true));
 }

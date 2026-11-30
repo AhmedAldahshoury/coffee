@@ -21,10 +21,37 @@ Open **Account** to edit your display name and photo. Under **Connections**, use
 person’s registered email to invite them. They can accept from their own **Account** page.
 An accepted connection appears for both accounts.
 
-For PostgreSQL 16 with Docker Compose, copy `.env.example` to `.env` and remove the example SQLite `DATABASE_URL` line. Then run `docker compose up --build`. The API waits for PostgreSQL, migrates the database, and serves the same UI on port 8000. Set a custom URL if needed. Use the `postgres` hostname and matching credentials for the included database.
+For PostgreSQL 16 with Docker Compose, copy `.env.example` to `.env` and remove the example SQLite `DATABASE_URL` line. Then run `docker compose up --build`. The API uses the same `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` as the included database, applies migrations, and serves the UI on port 8000. Leave an existing custom `DATABASE_URL` in place if you already use one.
 
 For a Synology NAS, use the [Container Manager setup](docs/synology.md). It includes persistent
 PostgreSQL storage and a gateway for DSM's HTTPS reverse proxy.
+
+## Administration
+
+Create or use an existing account, then grant administrator access from the terminal.
+For Docker Compose, use the first command. For a direct Python installation, use the
+second command in the same environment and directory as your app.
+
+```sh
+docker compose exec api coffee user make-admin admin@example.com
+coffee user make-admin admin@example.com
+```
+
+Reload the page to open **Admin**. Under **Users**, create a one-time invitation link,
+share it with the invitee, or change an account's role and access. Deactivation ends
+the user's sessions and keeps their historical scores. To require an invitation
+link for new accounts, set `ALLOW_PUBLIC_REGISTRATION=false` in `.env`. Then
+recreate the API container with `docker compose up -d --force-recreate api` or restart
+the direct Python process.
+
+Under **Optuna settings**, select a method and edit each parameter's minimum, maximum,
+or step. Preview how many successful, rated brews fit the proposed settings. Publishing
+creates an active profile version. In-progress suggestions keep their original version,
+and new studies can learn from compatible brews from prior versions.
+
+Under **CSV import**, choose a brew owner, select the AeroPress journal, and map
+rating columns to accounts connected to that owner. Preview the results before
+importing. Unmapped scores remain named guest ratings in the owner's history.
 
 ## Guided API workflow
 
@@ -47,6 +74,26 @@ then helps inform personal suggestions for that method, coffee, and equipment.
 Use **Log a past brew** to enter a recipe with its original timestamp, notes, and ratings.
 It follows the same account-sharing rules. Compatible historical brews are considered
 when Optuna next uses that setup.
+
+To import the Inverted AeroPress spreadsheet with one rating column per person, run the
+following from the environment that connects to your Coffee database:
+
+```sh
+coffee import aeropress-journal host@example.com ./aeropress.data.csv \
+  --map 'Taster=taster@example.com' --score-fix '12:Guest=8'
+```
+
+This previews the journal with the specified score correction. Omit the correction if all
+scores are valid, or specify the relevant CSV record and column. Repeat `--map`
+for any connected accounts and for your own account if it has a column. Add `--apply`
+to save. Reapplying the same file skips duplicate brews and can link previously unmapped
+columns. Unmapped ratings stay in the owner's history.
+
+The importer records 250 g of brewing water and preserves the anti-static water entry,
+the original grinder setting, and separate steep and press times. It records failed
+brews in history. Only scored, successful recipes within the current profile's ranges
+and steps can inform Optuna. The journal has no stir counts, so these observations
+contribute their recorded parameters.
 
 For API use, include one or more account UUIDs in `member_ids` on the suggestion request,
 then submit `member_scores` as a JSON object keyed by those IDs. Read shared history from

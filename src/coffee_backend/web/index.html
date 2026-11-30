@@ -20,6 +20,7 @@
       <nav class="identity" id="account" aria-label="Account" hidden>
         <span id="account-name"></span>
         <a id="account-link" class="button subtle" href="/account">Account</a>
+        <a id="admin-link" class="button subtle" href="/admin" hidden>Admin</a>
         <button id="sign-out" class="button subtle" type="button">Sign out</button>
       </nav>
     </div>
@@ -42,15 +43,91 @@
           <h2 id="auth-heading">Sign in</h2>
           <p id="auth-intro" class="muted">Pick up where you left off.</p>
           <div class="form-stack">
-            <label for="email">Email</label>
+            <label id="auth-email-label" for="email">Email</label>
             <input id="email" name="email" type="email" autocomplete="email" required>
             <label for="password">Password</label>
             <input id="password" name="password" type="password" autocomplete="current-password" required>
           </div>
           <p id="auth-notice" class="notice" role="status" hidden></p>
           <button class="button primary wide" id="auth-submit" type="submit">Sign in</button>
-          <p class="auth-switch"><span id="auth-question">New to Brew Bench?</span> <button class="text-button" id="auth-mode" type="button">Create account</button></p>
+          <p id="auth-switch" class="auth-switch"><span id="auth-question">New to Brew Bench?</span> <button class="text-button" id="auth-mode" type="button">Create account</button></p>
         </form>
+      </div>
+    </section>
+
+    <section id="admin-page" class="workspace" aria-labelledby="admin-heading" hidden>
+      <div class="workspace-head">
+        <h1 id="admin-heading">Administration</h1>
+        <a href="/" class="history-link">Back to brew</a>
+      </div>
+      <p id="admin-notice" class="notice" role="status" hidden></p>
+      <div id="admin-controls" class="admin-layout" hidden>
+        <nav class="card admin-nav" aria-label="Administration">
+          <a href="#admin-users">Users</a>
+          <a href="#admin-optuna">Optuna settings</a>
+          <a href="#admin-import">CSV import</a>
+        </nav>
+        <div class="admin-panels">
+          <section id="admin-users" class="card" aria-labelledby="admin-users-heading">
+            <h2 id="admin-users-heading">Users</h2>
+            <p id="admin-users-notice" class="notice" role="status" hidden></p>
+            <form id="admin-invite-form" class="admin-invite">
+              <label class="field">Email address
+                <input id="admin-invite-email" type="email" autocomplete="off" required>
+              </label>
+              <button type="submit" class="button primary">Create invitation</button>
+            </form>
+            <div id="admin-invite-result" class="form-stack admin-invite-result" hidden>
+              <label for="admin-invite-link">Share this link with the invitee. It expires in seven days.</label>
+              <div class="admin-invite">
+                <input id="admin-invite-link" type="text" readonly>
+                <button id="admin-copy-invite" class="button secondary" type="button">Copy link</button>
+              </div>
+            </div>
+            <ul id="admin-invitations" class="admin-list" aria-label="Pending invitations"></ul>
+            <ul id="admin-user-list" class="admin-list" aria-label="Accounts"></ul>
+          </section>
+
+          <section id="admin-optuna" class="card" aria-labelledby="admin-optuna-heading">
+            <h2 id="admin-optuna-heading">Optuna settings</h2>
+            <p class="muted">Set the values Optuna can suggest for each method.</p>
+            <form id="admin-limits-form" class="form-stack">
+              <label class="field">Brew method
+                <select id="admin-variant" required></select>
+              </label>
+              <p id="admin-profile-version" class="field-help"></p>
+              <div id="admin-ranges" class="admin-ranges"></div>
+              <p id="admin-limits-notice" class="notice" role="status" hidden></p>
+              <div class="section-actions">
+                <button id="admin-preview-limits" class="button secondary" type="submit" disabled>Preview limits</button>
+                <button id="admin-save-limits" class="button primary" type="button" disabled>Publish limits</button>
+              </div>
+            </form>
+          </section>
+
+          <section id="admin-import" class="card" aria-labelledby="admin-import-heading">
+            <h2 id="admin-import-heading">Import past brews</h2>
+            <p class="muted">Upload an Inverted AeroPress journal. Map score columns to accounts connected to the brew owner.</p>
+            <form id="admin-import-form" class="form-stack">
+              <label class="field">Brew owner
+                <select id="admin-import-owner" required></select>
+              </label>
+              <label class="field">AeroPress CSV
+                <input id="admin-csv-file" type="file" accept=".csv,text/csv" required>
+              </label>
+              <div id="admin-csv-mapping" class="form-grid"></div>
+              <label class="field">Score corrections <span class="label-detail">optional</span>
+                <textarea id="admin-csv-corrections" rows="2" placeholder="12:Guest=8" aria-describedby="admin-corrections-help"></textarea>
+              </label>
+              <p id="admin-corrections-help" class="field-help">Enter one correction per line as record:column=score. The header is record 1.</p>
+              <p id="admin-csv-notice" class="notice" role="status" hidden></p>
+              <div class="section-actions">
+                <button id="admin-preview-csv" type="submit" class="button secondary" disabled>Preview CSV</button>
+                <button id="admin-apply-csv" type="button" class="button primary" disabled>Import brews</button>
+              </div>
+            </form>
+          </section>
+        </div>
       </div>
     </section>
 

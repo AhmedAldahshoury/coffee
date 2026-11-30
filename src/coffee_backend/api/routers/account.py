@@ -104,7 +104,7 @@ def _pair(db: Session, user_id: UUID, other_id: UUID) -> MemberConnection | None
 def get_member_photo(member_id: UUID, user: CurrentUser, db: Database) -> Response:
     connection = _pair(db, user.id, member_id)
     member = db.get(User, member_id) if connection and connection.accepted_at else None
-    if member is None:
+    if member is None or not member.is_active:
         raise NotFoundError("Photo not found", code="photo_not_found")
     return _photo(member)
 
@@ -126,7 +126,7 @@ def get_connections(user: CurrentUser, db: Database) -> ConnectionsRead:
             connection.member_b_id if connection.member_a_id == user.id else connection.member_a_id
         )
         member = db.get(User, other_id)
-        if member is None:
+        if member is None or not member.is_active:
             continue
         profile = _profile(member)
         if connection.accepted_at is None:
@@ -138,7 +138,9 @@ def get_connections(user: CurrentUser, db: Database) -> ConnectionsRead:
 
 @router.post("/invitations", status_code=204)
 def invite_member(payload: MemberInvite, user: CurrentUser, db: Database) -> Response:
-    member_id = db.scalar(select(User.id).where(User.email == payload.email))
+    member_id = db.scalar(
+        select(User.id).where(User.email == payload.email, User.is_active.is_(True))
+    )
     user_id = user.id
     if member_id is None or member_id == user_id or _pair(db, user_id, member_id):
         return Response(status_code=204)

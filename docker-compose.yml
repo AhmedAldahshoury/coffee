@@ -23,7 +23,11 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://coffee:coffee-dev-password@postgres:5432/coffee}
+      DATABASE_URL: ${DATABASE_URL:-}
+      COMPOSE_POSTGRES_HOST: postgres
+      POSTGRES_DB: ${POSTGRES_DB:-coffee}
+      POSTGRES_USER: ${POSTGRES_USER:-coffee}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-coffee-dev-password}
       JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me}
       APP_ENV: ${APP_ENV:-local}
     ports:

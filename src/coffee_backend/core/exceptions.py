@@ -33,6 +33,11 @@ class NotFoundError(APIError):
         )
 
 
+class ForbiddenError(APIError):
+    def __init__(self, detail: str, *, code: str = "forbidden"):
+        super().__init__(detail, code=code, status_code=HTTPStatus.FORBIDDEN)
+
+
 class ValidationError(APIError):
     def __init__(
         self,

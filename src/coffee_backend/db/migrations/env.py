@@ -28,6 +28,7 @@ for module in (
     "coffee_backend.db.models.optuna_study",
     "coffee_backend.db.models.recipe",
     "coffee_backend.db.models.user",
+    "coffee_backend.db.models.user_invitation",
 ):
     importlib.import_module(module)
 

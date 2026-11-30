@@ -2,9 +2,9 @@ import json
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
 
@@ -19,6 +19,10 @@ class Settings(BaseSettings):
 
     app_env: str = "local"
     database_url: str = "sqlite:///./coffee.db"
+    compose_postgres_host: str | None = None
+    postgres_db: str = "coffee"
+    postgres_user: str = "coffee"
+    postgres_password: SecretStr = SecretStr("coffee-dev-password")
     jwt_secret: str = "dev-secret"
     jwt_algorithm: str = "HS256"
     jwt_expiry_minutes: int = 60
@@ -29,6 +33,7 @@ class Settings(BaseSettings):
     cors_allowed_origins: Annotated[list[str], NoDecode] = Field(default_factory=list)
     enable_request_id_middleware: bool = True
     enable_local_csv_api: bool = False
+    allow_public_registration: bool = True
     hash_time_cost: int = 3
     hash_memory_cost: int = 65536
     hash_parallelism: int = 4
@@ -50,6 +55,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_security(self) -> "Settings":
+        if not self.database_url and self.compose_postgres_host:
+            self.database_url = URL.create(
+                "postgresql+psycopg",
+                username=self.postgres_user,
+                password=self.postgres_password.get_secret_value(),
+                host=self.compose_postgres_host,
+                port=5432,
+                database=self.postgres_db,
+            ).render_as_string(hide_password=False)
         if self.is_production:
             if len(self.jwt_secret.encode("utf-8")) < 32:
                 raise ValueError("JWT_SECRET must be at least 32 bytes in production")

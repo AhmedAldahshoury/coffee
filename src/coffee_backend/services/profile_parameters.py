@@ -93,8 +93,8 @@ def _validate_param_against_spec(spec: dict[str, object], value: object) -> None
     )
 
 
-def _validate_hard_caps(method_id: str, params: dict[str, object]) -> None:
-    if method_id == "v60" and "total_time_s" in params:
+def _validate_hard_caps(profile: MethodProfile, params: dict[str, object]) -> None:
+    if profile.method_id == "v60" and "total_time_s" in params:
         value = params["total_time_s"]
         if not isinstance(value, int):
             raise ValidationError(
@@ -109,7 +109,7 @@ def _validate_hard_caps(method_id: str, params: dict[str, object]) -> None:
                 fields={"total_time_s": "hard cap 120-300"},
             )
 
-    if method_id == "aeropress" and "plunge_s" in params:
+    if profile.method_id == "aeropress" and profile.base_version is None and "plunge_s" in params:
         value = params["plunge_s"]
         if not isinstance(value, int):
             raise ValidationError(
@@ -126,7 +126,11 @@ def _validate_hard_caps(method_id: str, params: dict[str, object]) -> None:
 
 
 def validate_profile_parameters(
-    profile: MethodProfile, params: dict[str, object], *, fill_defaults: bool = False
+    profile: MethodProfile,
+    params: dict[str, object],
+    *,
+    fill_defaults: bool = False,
+    allow_missing: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     """Validate parameters against the profile without modifying the inputs."""
     definitions = {str(spec["name"]): spec for spec in profile.parameters}
@@ -141,6 +145,8 @@ def validate_profile_parameters(
     validated = params.copy()
     for key, spec in definitions.items():
         if key not in validated:
+            if key in allow_missing:
+                continue
             if not fill_defaults or "default" not in spec:
                 raise ValidationError(
                     f"Missing parameter '{key}'",
@@ -150,5 +156,5 @@ def validate_profile_parameters(
             validated[key] = spec["default"]
         _validate_param_against_spec(spec, validated[key])
 
-    _validate_hard_caps(profile.method_id, validated)
+    _validate_hard_caps(profile, validated)
     return validated

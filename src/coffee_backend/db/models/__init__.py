@@ -6,6 +6,7 @@ from coffee_backend.db.models.method_profile import MethodProfile
 from coffee_backend.db.models.optuna_study import StudyContext, Suggestion
 from coffee_backend.db.models.recipe import Recipe
 from coffee_backend.db.models.user import User
+from coffee_backend.db.models.user_invitation import UserInvitation
 
 __all__ = [
     "Bean",
@@ -17,4 +18,5 @@ __all__ = [
     "StudyContext",
     "Suggestion",
     "User",
+    "UserInvitation",
 ]

@@ -3,6 +3,7 @@ from uuid import uuid4
 import optuna
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 
 from coffee_backend.core.config import Settings
@@ -11,6 +12,21 @@ from coffee_backend.db.session import get_db
 from coffee_backend.main import create_app
 
 POSTGRES_URL = "postgresql+psycopg://coffee@localhost/coffee"
+
+
+def test_compose_builds_url_from_matching_postgres_credentials() -> None:
+    custom = {
+        "compose_postgres_host": "postgres",
+        "postgres_db": "brew-journal",
+        "postgres_user": "brew-admin",
+        "postgres_password": "test${variable}@:/%?#value",
+    }
+    settings = Settings(database_url="", **custom)
+    url = make_url(settings.database_url)
+    assert url.host == "postgres" and url.port == 5432
+    assert url.database == custom["postgres_db"] and url.username == custom["postgres_user"]
+    assert url.password == custom["postgres_password"]
+    assert Settings(database_url=POSTGRES_URL, **custom).database_url == POSTGRES_URL
 
 
 def test_production_requires_postgres_explicit_origins_and_strong_key() -> None:

@@ -9,6 +9,7 @@ from coffee_backend.core.config import Settings
 from coffee_backend.db.session import create_engine_from_settings, create_sessionmaker
 from coffee_backend.main import create_app
 from coffee_backend.schemas.import_export import CSVImportRequest
+from coffee_backend.services.account_admin import AccountAdminService
 from coffee_backend.services.import_export_service import ImportExportService
 
 
@@ -24,6 +25,16 @@ def auth_token(client):
 def csv_client(test_settings: Settings):
     settings = test_settings.model_copy(update={"enable_local_csv_api": True})
     with TestClient(create_app(settings)) as client:
+        user = client.post(
+            "/api/v1/auth/register", json={"email": "imp@example.com", "password": "pass123"}
+        )
+        assert user.status_code == 201
+        engine = create_engine_from_settings(settings)
+        try:
+            with create_sessionmaker(engine)() as db:
+                AccountAdminService(db).promote("imp@example.com")
+        finally:
+            engine.dispose()
         yield client
 
 

@@ -10,10 +10,13 @@ from coffee_backend.db.models.brew import Brew
 from coffee_backend.db.models.brew_participation import BrewParticipation
 from coffee_backend.db.models.equipment import Equipment
 from coffee_backend.db.models.member_connection import MemberConnection
+from coffee_backend.db.models.user import User
 from coffee_backend.schemas.brew import BrewRead
 
 
-def require_connected_members(db: Session, host_id: UUID, member_ids: list[UUID]) -> None:
+def require_connected_members(
+    db: Session, host_id: UUID, member_ids: list[UUID], *, include_inactive: bool = False
+) -> None:
     requested = set(member_ids) - {host_id}
     if not requested:
         return
@@ -24,13 +27,14 @@ def require_connected_members(db: Session, host_id: UUID, member_ids: list[UUID]
         ),
         else_=MemberConnection.member_a_id,
     )
-    accepted = db.scalars(
-        select(other).where(
-            or_(MemberConnection.member_a_id == host_id, MemberConnection.member_b_id == host_id),
-            MemberConnection.accepted_at.is_not(None),
-            other.in_(requested),
-        )
+    query = select(other).where(
+        or_(MemberConnection.member_a_id == host_id, MemberConnection.member_b_id == host_id),
+        MemberConnection.accepted_at.is_not(None),
+        other.in_(requested),
     )
+    if not include_inactive:
+        query = query.join(User, User.id == other).where(User.is_active.is_(True))
+    accepted = db.scalars(query)
     if set(accepted) != requested:
         raise NotFoundError(
             "Some participants are unavailable or unconnected", code="member_not_connected"

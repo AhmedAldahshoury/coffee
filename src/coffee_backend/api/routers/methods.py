@@ -23,6 +23,8 @@ def list_methods(db: Annotated[Session, Depends(get_db)]) -> MethodSummaryListRe
     grouped: dict[str, list[MethodVariantSummary]] = defaultdict(list)
 
     for profile in profiles:
+        if any(variant.variant_id == profile.variant_id for variant in grouped[profile.method_id]):
+            continue
         grouped[profile.method_id].append(
             MethodVariantSummary(
                 variant_id=profile.variant_id,

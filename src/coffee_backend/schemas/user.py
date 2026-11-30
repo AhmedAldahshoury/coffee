@@ -1,6 +1,10 @@
+from typing import Literal
+
 from pydantic import BaseModel, EmailStr
 
 from coffee_backend.schemas.common import TimestampedSchema
+
+UserRole = Literal["member", "admin"]
 
 
 class UserCreate(BaseModel):
@@ -17,6 +21,7 @@ class UserLogin(BaseModel):
 class UserRead(TimestampedSchema):
     email: EmailStr
     name: str | None = None
+    role: UserRole
 
 
 class TokenResponse(BaseModel):

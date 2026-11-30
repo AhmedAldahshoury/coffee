@@ -281,6 +281,25 @@ class MethodProfileService:
             raise NotFoundError(f"Method '{method_id}' was not found")
         return profiles
 
+    def compatible_versions(self, profile: MethodProfile) -> list[int]:
+        versions = [profile.schema_version]
+        if profile.base_version is None:
+            return versions
+        bases = dict(
+            self.db.execute(
+                select(MethodProfile.schema_version, MethodProfile.base_version).where(
+                    MethodProfile.method_id == profile.method_id,
+                    MethodProfile.variant_id == profile.variant_id,
+                    MethodProfile.schema_version < profile.schema_version,
+                )
+            ).all()
+        )
+        version = profile.base_version
+        while version in bases and version < versions[-1]:
+            versions.append(version)
+            version = bases[version]
+        return versions
+
     def get_profile(
         self, method_id: str, variant_id: str, profile_version: int | None = None
     ) -> MethodProfile:

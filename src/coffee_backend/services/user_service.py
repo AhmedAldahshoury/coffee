@@ -35,7 +35,7 @@ class UserService:
 
     def authenticate(self, email: str, password: str) -> User | None:
         user = self.db.scalar(select(User).where(User.email == email))
-        if user is None:
+        if user is None or not user.is_active:
             return None
         if not verify_password(password, user.hashed_password, self.settings):
             return None

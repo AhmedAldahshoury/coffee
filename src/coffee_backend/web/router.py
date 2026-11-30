@@ -10,6 +10,8 @@ router = APIRouter(include_in_schema=False)
 
 @router.get("/")
 @router.get("/account")
+@router.get("/admin")
+@router.get("/join")
 def brew_bench() -> FileResponse:
     return FileResponse(
         WEB_ROOT / "index.html",

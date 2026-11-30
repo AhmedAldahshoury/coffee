@@ -41,6 +41,7 @@ from coffee_backend.schemas.optimisation import (
     WarmStartSkip,
 )
 from coffee_backend.schemas.tasting import taster_key, tasting_values
+from coffee_backend.services.aeropress_journal import journal_observation_parameters
 from coffee_backend.services.method_profile_service import MethodProfileService
 from coffee_backend.services.optimisation_feedback import (
     OBSERVATION_BREW_ATTR,
@@ -332,6 +333,7 @@ class OptimisationService:
         )
         distributions = self._distributions_for_profile(profile)
         self.db.rollback()
+        compatible_versions = MethodProfileService(self.db).compatible_versions(profile)
         query = (
             self._history_query(context)
             .order_by(Brew.brewed_at.desc(), Brew.id)
@@ -348,11 +350,11 @@ class OptimisationService:
                 if str(brew.id) in observed:
                     skipped.append(WarmStartSkip(brew_id=brew.id, reason="already_observed"))
                     continue
-                if brew.profile_version != context.profile_version:
+                if brew.profile_version not in compatible_versions:
                     skipped.append(WarmStartSkip(brew_id=brew.id, reason="incompatible_profile"))
                     continue
                 try:
-                    params = validate_profile_parameters(profile, brew.parameters)
+                    params = journal_observation_parameters(profile, brew)
                     values = self._history_values(brew, context)
                     if values is None:
                         reason = (
@@ -367,7 +369,7 @@ class OptimisationService:
                 study.add_trial(
                     create_trial(
                         params=params,
-                        distributions=distributions,
+                        distributions={name: distributions[name] for name in params},
                         values=values,
                         user_attrs={OBSERVATION_BREW_ATTR: str(brew.id), "warm_start": True},
                     )
@@ -426,9 +428,10 @@ class OptimisationService:
     ) -> None:
         trials = study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
         observed = observed_brew_keys(self.db, context_id, trials)
+        compatible_versions = MethodProfileService(self.db).compatible_versions(profile)
         matching = self.db.scalars(
             self._history_query(context)
-            .where(Brew.profile_version == context.profile_version)
+            .where(Brew.profile_version.in_(compatible_versions))
             .order_by(Brew.brewed_at, Brew.id)
         )
         for brew in matching:
@@ -436,7 +439,7 @@ class OptimisationService:
                 continue
             try:
                 values = self._history_values(brew, context)
-                params = validate_profile_parameters(profile, brew.parameters)
+                params = journal_observation_parameters(profile, brew)
             except ValidationError:
                 continue
             if values is None:
@@ -444,7 +447,7 @@ class OptimisationService:
             study.add_trial(
                 create_trial(
                     params=params,
-                    distributions=distributions,
+                    distributions={name: distributions[name] for name in params},
                     values=values,
                     user_attrs={OBSERVATION_BREW_ATTR: str(brew.id)},
                 )

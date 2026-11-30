@@ -4,7 +4,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
-from coffee_backend.api.deps import get_current_user
+from coffee_backend.api.deps import get_current_user, require_admin
 from coffee_backend.core.exceptions import NotFoundError
 from coffee_backend.db.models.user import User
 from coffee_backend.db.session import get_db
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 @router.post("/import/csv", response_model=CSVImportResult)
 def import_csv(
     payload: CSVImportRequest,
-    user: Annotated[User, Depends(get_current_user)],
+    user: Annotated[User, Depends(require_admin)],
     db: Annotated[Session, Depends(get_db)],
 ) -> CSVImportResult:
     logger.info(

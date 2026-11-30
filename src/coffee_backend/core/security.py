@@ -35,20 +35,27 @@ def hash_password(password: str, settings: Settings | None = None) -> str:
     return get_password_hasher(settings).hash(password)
 
 
-def create_access_token(user_id: UUID, settings: Settings | None = None) -> str:
+def create_access_token(
+    user_id: UUID, settings: Settings | None = None, *, session_version: int = 0
+) -> str:
     settings = settings or get_settings()
     expire = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expiry_minutes)
-    payload = {"sub": str(user_id), "exp": expire}
+    payload = {"sub": str(user_id), "exp": expire, "sv": session_version}
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
 def decode_access_token(token: str, settings: Settings | None = None) -> UUID:
+    return decode_access_session(token, settings)[0]
+
+
+def decode_access_session(token: str, settings: Settings | None = None) -> tuple[UUID, int]:
     settings = settings or get_settings()
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
         sub = payload.get("sub")
-        if not sub:
+        version = payload.get("sv", 0)
+        if not isinstance(sub, str) or type(version) is not int or version < 0:
             raise ValueError("Invalid token payload")
-        return UUID(sub)
+        return UUID(sub), version
     except (JWTError, ValueError) as exc:
         raise ValueError("Invalid authentication token") from exc
