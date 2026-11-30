@@ -140,7 +140,7 @@
 
           <section id="admin-import" class="card" aria-labelledby="admin-import-heading">
             <h2 id="admin-import-heading">Import past brews</h2>
-            <p class="muted">Upload an Inverted AeroPress journal. Map score columns to accounts connected to the brew owner.</p>
+            <p class="muted">Upload an Inverted AeroPress journal and map score columns to accounts.</p>
             <form id="admin-import-form" class="form-stack">
               <label class="field">Brew owner
                 <select id="admin-import-owner" required></select>
@@ -260,7 +260,7 @@
                 <p id="member-help" class="field-help">Leave everyone unchecked to brew solo.</p>
                 <div id="member-options" class="member-options"></div>
                 <p id="member-status" class="field-help" hidden></p>
-                <a class="text-button" href="/account#connections-heading">Manage connections</a>
+                <a id="manage-brew-connections" class="text-button" href="/account#connections-heading">Manage connections</a>
               </fieldset>
               <details id="locks" class="locks">
                 <summary>Lock variables for the next suggestion</summary>
@@ -340,7 +340,7 @@
           </section>
           <section id="shared" class="card history-list" aria-labelledby="shared-heading">
             <div class="section-head"><h2 id="shared-heading">Shared with you</h2></div>
-            <div id="shared-history"><p class="muted">Brews you taste with connected members will appear here.</p></div>
+            <div id="shared-history"><p class="muted">Brews shared with your account will appear here.</p></div>
             <p id="shared-notice" class="notice" role="status" hidden></p>
             <button id="more-shared" class="button secondary history-more" type="button" hidden>Load earlier shared brews</button>
           </section>

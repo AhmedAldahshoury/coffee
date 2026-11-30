@@ -288,3 +288,120 @@ def test_admin_import_and_publish_reuses_individual_ratings(client, test_setting
     )
     assert submit.status_code == 200, submit.text
     assert submit.json()["profile_version"] == 1
+
+
+def test_admin_tasters_include_new_accounts_without_a_connection(client, test_settings):
+    host_id, admin = register(client, "host@example.com")
+    owner_id, member = register(client, "owner@example.com")
+    with get_cli_db_session(test_settings) as db:
+        AccountAdminService(db).promote("host@example.com")
+    created = client.post(
+        f"{ADMIN}/users", headers=admin, json={"email": "new@example.com", "name": "New account"}
+    )
+    assert created.status_code == 201, created.text
+    account = created.json()
+    target_id = account["user_id"]
+
+    def tasters(headers):
+        response = client.get("/api/v1/account/brew-tasters", headers=headers)
+        assert response.status_code == 200, response.text
+        return {user["id"] for user in response.json()}
+
+    assert tasters(admin) == {host_id, owner_id, target_id}
+    assert tasters(member) == {owner_id}
+    assert client.get("/api/v1/account/connections", headers=admin).json()["members"] == []
+
+    # Admins can map a new account into someone else's historical journal.
+    files = {"file": ("aeropress.data.csv", CSV, "text/csv")}
+    picker = f"{JOURNAL}/owners/{owner_id}/tasters"
+    assert client.get(picker, headers=member).status_code == 403
+    assert {user["id"] for user in client.get(picker, headers=admin).json()} == {
+        host_id,
+        owner_id,
+        target_id,
+    }
+    options = {
+        "owner_id": owner_id,
+        "mapping": {"Host": owner_id, "David": target_id},
+        "action": "import",
+        "corrections": [{"record": 3, "column": "Guest", "score": 8.6}],
+    }
+    history = client.post(
+        JOURNAL,
+        headers=admin,
+        files=files,
+        data={"options": json.dumps(options | {"mapping": {"Host": owner_id}})},
+    )
+    assert history.status_code == 200 and history.json()["created"] == 3, history.text
+    linked = client.post(JOURNAL, headers=admin, files=files, data={"options": json.dumps(options)})
+    assert linked.status_code == 200 and linked.json()["created"] == 0, linked.text
+    imported = client.get("/api/v1/brews", headers=member).json()
+    assert len(imported) == 3 and all(brew["user_id"] == owner_id for brew in imported)
+    assert client.get("/api/v1/brews/" + imported[0]["id"], headers=admin).status_code == 404
+
+    context = {
+        "method_id": "aeropress",
+        "variant_id": "aeropress_inverted",
+        "member_ids": [target_id],
+    }
+    suggestion = f"{OPTUNA}/suggest"
+    denied = client.post(suggestion, headers=member, json=context)
+    assert denied.status_code == 404 and denied.json()["code"] == "member_not_connected"
+    proposed = client.post(suggestion, headers=admin, json=context)
+    assert proposed.status_code == 200, proposed.text
+    assert proposed.json()["member_ids"] == [target_id]
+    params = proposed.json()["suggested_params"]
+    brew_payload = {
+        "method": context["method_id"],
+        "variant_id": context["variant_id"],
+        "profile_version": proposed.json()["profile_version"],
+        "parameters": params,
+        "brewed_at": "2024-02-02T10:00:00Z",
+        "member_scores": {target_id: 8.5},
+    }
+    assert client.post("/api/v1/brews", headers=member, json=brew_payload).status_code == 404
+    logged = client.post("/api/v1/brews", headers=admin, json=brew_payload)
+    assert logged.status_code == 201, logged.text
+    submit = f"{OPTUNA}/suggestions/{proposed.json()['id']}/submit"
+    result = client.post(
+        submit,
+        headers=admin,
+        json={
+            "parameters": params,
+            "member_scores": {target_id: 9},
+            "brewed_at": "2024-02-03T10:00:00Z",
+        },
+    )
+    assert result.status_code == 200 and result.json()["feedback_status"] == "scored", result.text
+    summaries = client.get("/api/v1/analytics/member-recipes", headers=admin, params=context)
+    assert summaries.status_code == 200, summaries.text
+    assert summaries.json()["favorites"][0]["score"] == 9
+
+    login = client.post(
+        f"{AUTH}/login",
+        json={
+            "email": account["email"],
+            "password": account["temporary_password"],
+        },
+    ).json()
+    setup = {"Authorization": "Bearer " + login["password_setup_token"]}
+    completed = client.post(
+        f"{AUTH}/complete-password-setup", headers=setup, json={"new_password": PASSWORD}
+    )
+    guest = {"Authorization": "Bearer " + completed.json()["access_token"]}
+    received = client.get("/api/v1/brews/shared", headers=guest).json()
+    assert len(received) == 5
+    assert {brew["score"] for brew in received} >= {8.5, 9}
+    assert tasters(guest) == {target_id}
+    connect(client, member, guest, account["email"])
+    assert tasters(member) == {owner_id, target_id}
+    accepted = client.post(suggestion, headers=member, json=context)
+    assert accepted.status_code == 200, accepted.text
+
+    deactivated = client.patch(
+        f"{ADMIN}/users/{target_id}", headers=admin, json={"is_active": False}
+    )
+    assert deactivated.status_code == 200
+    assert tasters(admin) == {host_id, owner_id}
+    assert tasters(member) == {owner_id}
+    assert client.post(suggestion, headers=admin, json=context).status_code == 404

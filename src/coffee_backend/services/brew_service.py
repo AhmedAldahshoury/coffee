@@ -27,7 +27,7 @@ from coffee_backend.services.profile_parameters import validate_profile_paramete
 from coffee_backend.services.shared_brews import (
     personal_score,
     require_brew_reference,
-    require_connected_members,
+    require_tasting_members,
     visible_brew,
 )
 
@@ -81,7 +81,7 @@ class BrewService:
             raise ValidationError("Brew score must be between 0 and 10", code="invalid_brew_score")
         member_scores = payload.member_scores or {}
         if member_scores:
-            require_connected_members(self.db, user_id, list(member_scores))
+            require_tasting_members(self.db, user_id, list(member_scores))
             failed = payload.status == "failed"
             if payload.score is not None or any(
                 (score is None) != failed for score in member_scores.values()

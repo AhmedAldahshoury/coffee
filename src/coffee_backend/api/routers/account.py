@@ -15,12 +15,14 @@ from coffee_backend.db.models.member_connection import MemberConnection
 from coffee_backend.db.models.user import User
 from coffee_backend.db.session import get_db
 from coffee_backend.schemas.account import (
+    BrewTaster,
     ConnectionRead,
     ConnectionsRead,
     MemberInvite,
     ProfileRead,
     ProfileUpdate,
 )
+from coffee_backend.services.shared_brews import tasting_accounts
 
 router = APIRouter(prefix="/account", tags=["account"])
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -134,6 +136,11 @@ def get_connections(user: CurrentUser, db: Database) -> ConnectionsRead:
         entry = ConnectionRead(id=connection.id, member=profile)
         (response.members if connection.accepted_at else response.incoming).append(entry)
     return response
+
+
+@router.get("/brew-tasters", response_model=list[BrewTaster])
+def list_brew_tasters(user: CurrentUser, db: Database) -> list[User]:
+    return list(db.scalars(tasting_accounts(db, user.id).order_by(User.email)))
 
 
 @router.post("/invitations", status_code=204)

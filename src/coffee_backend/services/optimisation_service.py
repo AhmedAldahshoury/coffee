@@ -53,7 +53,7 @@ from coffee_backend.services.optimisation_feedback import (
 from coffee_backend.services.profile_parameters import validate_profile_parameters
 from coffee_backend.services.shared_brews import (
     require_brew_reference,
-    require_connected_members,
+    require_tasting_members,
     visible_brew,
 )
 from coffee_backend.services.study_lock import lock_study
@@ -165,7 +165,7 @@ class OptimisationService:
             )
         if len(set(req.member_ids)) != len(req.member_ids):
             raise ValidationError("Each member must be distinct", code="duplicate_member_ids")
-        require_connected_members(self.db, user_id, req.member_ids)
+        require_tasting_members(self.db, user_id, req.member_ids)
         require_brew_reference(self.db, Bean, user_id, req.bean_id)
         require_brew_reference(self.db, Equipment, user_id, req.equipment_id)
         return CanonicalStudyContext(
@@ -628,7 +628,7 @@ class OptimisationService:
                     "Suggestion was already applied",
                     code="suggestion_already_applied",
                 )
-            require_connected_members(self.db, user_id, suggestion.member_ids)
+            require_tasting_members(self.db, user_id, suggestion.member_ids)
 
             brew = Brew(
                 id=uuid4(),

@@ -213,7 +213,8 @@ function snapshotMemberNames(ids) {
 function renderMemberOptions(context) {
   const selected = context.member_ids ?? [];
   const assigned = new Set([state.user.id, ...state.catalog.members.map(({ id }) => id)]);
-  const memberIds = [...assigned, ...selected.filter((id) => !assigned.has(id))];
+  // Keep unavailable names visible on saved drafts so they can be reviewed or discarded.
+  const memberIds = state.draft ? [...new Set([...assigned, ...selected])] : [...assigned];
   const options = memberLabels(memberIds, state.draft?.memberNames).map(({ id, name }) => {
     const input = make("input");
     input.type = "checkbox";
@@ -460,12 +461,12 @@ async function openWorkspace() {
     }
     return;
   }
-  const [user, methods, beans, equipment, connections] = await Promise.all([
+  const [user, methods, beans, equipment, members] = await Promise.all([
     request("/auth/me"),
     request("/methods", { auth: false }),
     request("/beans"),
     request("/equipment"),
-    request("/account/connections"),
+    request("/account/brew-tasters"),
   ]);
   state.user = user;
   state.catalog = {
@@ -474,8 +475,12 @@ async function openWorkspace() {
         .map((value) => ({ value, method: method_id, label: variantName(value) }))),
     beans,
     equipment,
-    members: connections.members.map(({ member }) => member),
+    members,
   };
+  byId("manage-brew-connections").hidden = user.role === "admin";
+  byId("member-help").textContent = user.role === "admin"
+    ? "Choose any active account. Leave everyone unchecked to brew solo."
+    : "Leave everyone unchecked to brew solo.";
   state.draft = readStorage(localStorage, `draft:${user.id}`);
   applyContext(state.draft?.context ?? readStorage(localStorage, `context:${user.id}`) ?? {});
   byId("account-name").textContent = user.name ?? user.email;
@@ -1126,7 +1131,7 @@ function renderTastingRecipes(result, tasterCount, allowRepeat) {
 function renderHistory(brews, { shared = false } = {}) {
   const history = byId(shared ? "shared-history" : "brew-history");
   if (!brews.length) {
-    const empty = shared ? "Brews you taste with connected members will appear here." : "No brews for this setup yet.";
+    const empty = shared ? "Brews shared with your account will appear here." : "No brews for this setup yet.";
     history.replaceChildren(make("p", "muted", empty));
     return;
   }
@@ -1286,11 +1291,12 @@ byId("result-form").addEventListener("input", rememberResultFields);
 controls.failed.addEventListener("change", updateScoreField);
 byId("result-form").addEventListener("submit", submitResult);
 function beginNewPlan() {
-  const legacy = state.draft?.context.tasters?.length;
+  const context = currentContext();
   state.draft = null;
   saveDraft();
   resetResult();
-  if (legacy) renderMemberOptions(currentContext());
+  renderMemberOptions(context);
+  saveContext();
   updateSetupControls();
 }
 
@@ -1308,9 +1314,9 @@ byId("discard-draft").addEventListener("click", async () => {
     renderMemberOptions({ member_ids: [] });
     saveContext();
     try {
-      const connections = await request("/account/connections");
+      const members = await request("/account/brew-tasters");
       if (state.user === user && !state.draft) {
-        state.catalog.members = connections.members.map(({ member }) => member);
+        state.catalog.members = members;
         renderMemberOptions(currentContext());
       }
     } catch (error) {

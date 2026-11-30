@@ -17,7 +17,7 @@ from coffee_backend.services.shared_brews import (
     brew_view,
     personal_score,
     require_brew_reference,
-    require_connected_members,
+    require_tasting_members,
     visible_brew,
 )
 
@@ -158,7 +158,7 @@ class AnalyticsService:
         requested = set(member_ids)
         if len(requested) != len(member_ids):
             raise ValidationError("Select each member once", code="duplicate_members")
-        require_connected_members(self.db, viewer_id, member_ids)
+        require_tasting_members(self.db, viewer_id, member_ids)
         require_brew_reference(self.db, Bean, viewer_id, bean_id)
         require_brew_reference(self.db, Equipment, viewer_id, equipment_id)
         names = {

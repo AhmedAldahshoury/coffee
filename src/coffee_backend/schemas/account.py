@@ -3,11 +3,16 @@ from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, StringConstraints
 
+from coffee_backend.schemas.common import BaseSchema
 
-class ProfileRead(BaseModel):
+
+class BrewTaster(BaseSchema):
     id: UUID
     email: EmailStr
     name: str | None
+
+
+class ProfileRead(BrewTaster):
     has_photo: bool
 
 

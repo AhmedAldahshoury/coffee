@@ -1,10 +1,10 @@
 from uuid import UUID
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.expression import ColumnElement
 
-from coffee_backend.core.exceptions import NotFoundError
+from coffee_backend.core.exceptions import ForbiddenError, NotFoundError
 from coffee_backend.db.models.bean import Bean
 from coffee_backend.db.models.brew import Brew
 from coffee_backend.db.models.brew_participation import BrewParticipation
@@ -14,12 +14,30 @@ from coffee_backend.db.models.user import User
 from coffee_backend.schemas.brew import BrewRead
 
 
-def require_connected_members(
-    db: Session, host_id: UUID, member_ids: list[UUID], *, include_inactive: bool = False
-) -> None:
-    requested = set(member_ids) - {host_id}
-    if not requested:
-        return
+def tasting_accounts(
+    db: Session,
+    host_id: UUID,
+    *,
+    actor_id: UUID | None = None,
+    include_inactive: bool = False,
+) -> Select[tuple[User]]:
+    actor = actor_id or host_id
+    admin = db.scalar(
+        select(User.id).where(
+            User.id == actor,
+            User.role == "admin",
+            User.is_active.is_(True),
+            User.temporary_password_expires_at.is_(None),
+        )
+    )
+    accounts = select(User)
+    if not include_inactive:
+        accounts = accounts.where(User.is_active.is_(True))
+    if admin is not None:
+        return accounts
+    if actor != host_id:
+        raise ForbiddenError("Administrator access is required", code="admin_required")
+
     other = case(
         (
             MemberConnection.member_a_id == host_id,
@@ -27,15 +45,27 @@ def require_connected_members(
         ),
         else_=MemberConnection.member_a_id,
     )
-    query = select(other).where(
+    connected = select(other).where(
         or_(MemberConnection.member_a_id == host_id, MemberConnection.member_b_id == host_id),
         MemberConnection.accepted_at.is_not(None),
-        other.in_(requested),
     )
-    if not include_inactive:
-        query = query.join(User, User.id == other).where(User.is_active.is_(True))
-    accepted = db.scalars(query)
-    if set(accepted) != requested:
+    return accounts.where(or_(User.id == host_id, User.id.in_(connected)))
+
+
+def require_tasting_members(
+    db: Session,
+    host_id: UUID,
+    member_ids: list[UUID],
+    *,
+    actor_id: UUID | None = None,
+    include_inactive: bool = False,
+) -> None:
+    requested = set(member_ids) - {host_id}
+    if not requested and actor_id in (None, host_id):
+        return
+    accounts = tasting_accounts(db, host_id, actor_id=actor_id, include_inactive=include_inactive)
+    allowed = accounts.with_only_columns(User.id).where(User.id.in_(requested))
+    if set(db.scalars(allowed)) != requested:
         raise NotFoundError(
             "Some participants are unavailable or unconnected", code="member_not_connected"
         )

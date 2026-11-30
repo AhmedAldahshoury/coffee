@@ -58,16 +58,17 @@ creates an active profile version. In-progress suggestions keep their original v
 and new studies can learn from compatible brews from prior versions.
 
 Under **CSV import**, choose a brew owner, select the AeroPress journal, and map
-rating columns to accounts connected to that owner. Preview the results before
+rating columns directly to accounts. Preview the results before
 importing. Unmapped scores remain named guest ratings in the owner's history.
 
 ## Guided API workflow
 
 All paths below are relative to `/api/v1`. Private endpoints accept `Authorization: Bearer <access_token>`.
 
-### Brew with connected members
+### Brew with other members
 
-Accept a connection in **Account** first. Select the connected accounts tasting your coffee
+Members can select accounts with an accepted connection in **Account**. Admins can select
+any active account. Select the accounts tasting your coffee
 under **Who’s tasting?**. The brewer can include their own account or brew for other people.
 Get one recipe, brew one batch, then enter an individual score from 0 to 10 for each selected
 person. The brewer sees everyone's scores. Each participant sees the same brew and their own

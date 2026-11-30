@@ -23,7 +23,7 @@ from coffee_backend.services.import_export_service import ImportExportService
 from coffee_backend.services.method_profile_service import MethodProfileService
 from coffee_backend.services.optimisation_feedback import feedback_fingerprint
 from coffee_backend.services.profile_parameters import validate_profile_parameters
-from coffee_backend.services.shared_brews import require_connected_members
+from coffee_backend.services.shared_brews import require_tasting_members
 
 AEROPRESS_JOURNAL_SOURCE = "aeropress-journal"
 GRINDER = "Timemore manual grinder"
@@ -213,12 +213,15 @@ def import_journal_for_owner(
     score_fixes: dict[tuple[int, str], str],
     *,
     apply: bool,
+    actor_id: UUID | None = None,
 ) -> tuple[JournalImport, int, int]:
     if db.get(User, host_id) is None:
         raise ValueError("Choose an existing brew owner")
     if len(set(members.values())) != len(members):
         raise ValueError("Each mapped column needs a distinct account")
-    require_connected_members(db, host_id, list(members.values()), include_inactive=True)
+    require_tasting_members(
+        db, host_id, list(members.values()), actor_id=actor_id, include_inactive=True
+    )
     journal = read_journal(stream, host_id, score_fixes)
     if members.keys() - set(journal.tasters):
         raise ValueError(

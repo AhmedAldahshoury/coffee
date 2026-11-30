@@ -4,12 +4,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from pydantic import ValidationError as SchemaError
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from coffee_backend.api.deps import require_admin
-from coffee_backend.core.exceptions import ValidationError
-from coffee_backend.db.models.member_connection import MemberConnection
+from coffee_backend.core.exceptions import NotFoundError, ValidationError
 from coffee_backend.db.models.user import User
 from coffee_backend.db.session import get_db
 from coffee_backend.schemas.admin import (
@@ -30,6 +29,7 @@ from coffee_backend.schemas.method_profile import MethodProfileSchema
 from coffee_backend.services.account_admin import AccountAdminService
 from coffee_backend.services.aeropress_journal import import_journal_for_owner, inspect_journal
 from coffee_backend.services.optuna_settings import OptunaSettingsService
+from coffee_backend.services.shared_brews import tasting_accounts
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 Admin = Annotated[User, Depends(require_admin)]
@@ -123,23 +123,14 @@ def _csv_stream(file: UploadFile) -> StringIO:
 
 
 @router.get("/journal/owners/{owner_id}/tasters", response_model=list[AdminUserRead])
-def journal_tasters(owner_id: UUID, db: Database):
-    other_id = case(
-        (MemberConnection.member_a_id == owner_id, MemberConnection.member_b_id),
-        else_=MemberConnection.member_a_id,
-    )
-    connected = select(other_id).where(
-        or_(
-            MemberConnection.member_a_id == owner_id,
-            MemberConnection.member_b_id == owner_id,
-        ),
-        MemberConnection.accepted_at.is_not(None),
-    )
+def journal_tasters(owner_id: UUID, admin: Admin, db: Database) -> list[User]:
+    if db.get(User, owner_id) is None:
+        raise NotFoundError("Brew owner not found", code="user_not_found")
     return list(
         db.scalars(
-            select(User)
-            .where(or_(User.id == owner_id, User.id.in_(connected)))
-            .order_by(User.email)
+            tasting_accounts(db, owner_id, actor_id=admin.id, include_inactive=True).order_by(
+                User.email
+            )
         )
     )
 
@@ -155,7 +146,7 @@ def inspect_csv(file: Annotated[UploadFile, File()]) -> dict[str, list[str]]:
 
 @router.post("/journal")
 def import_csv(
-    db: Database, file: Annotated[UploadFile, File()], options: Annotated[str, Form()]
+    admin: Admin, db: Database, file: Annotated[UploadFile, File()], options: Annotated[str, Form()]
 ) -> AdminJournalResult:
     try:
         settings = AdminJournalRequest.model_validate_json(options)
@@ -172,7 +163,13 @@ def import_csv(
     try:
         with _csv_stream(file) as stream:
             journal, compatible, created = import_journal_for_owner(
-                db, settings.owner_id, stream, settings.mapping, corrections, apply=apply
+                db,
+                settings.owner_id,
+                stream,
+                settings.mapping,
+                corrections,
+                apply=apply,
+                actor_id=admin.id,
             )
     except ValueError as exc:
         raise ValidationError(str(exc), code="invalid_journal") from exc
