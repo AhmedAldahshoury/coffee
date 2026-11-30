@@ -5,7 +5,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, Field
 
 from coffee_backend.schemas.common import TimestampedSchema
-from coffee_backend.schemas.tasting import TasterNames, TasterScores
+from coffee_backend.schemas.tasting import TasterNames, TasterScores, TasteScore
 
 
 class StudyRequest(BaseModel):
@@ -15,6 +15,7 @@ class StudyRequest(BaseModel):
     equipment_id: UUID | None = None
     profile_version: int | None = Field(default=None, ge=1, strict=True)
     tasters: TasterNames = Field(default_factory=list)
+    member_ids: list[UUID] = Field(default_factory=list, max_length=12)
 
 
 class StudyContextRead(BaseModel):
@@ -25,6 +26,7 @@ class StudyContextRead(BaseModel):
     equipment_id: UUID | None = None
     profile_version: int
     tasters: list[str] = Field(default_factory=list)
+    member_ids: list[UUID] = Field(default_factory=list)
 
 
 class SuggestionRead(TimestampedSchema):
@@ -37,6 +39,7 @@ class SuggestionRead(TimestampedSchema):
     bean_id: UUID | None = None
     equipment_id: UUID | None = None
     tasters: list[str] = Field(default_factory=list)
+    member_ids: list[UUID] = Field(default_factory=list)
     profile_version: int | None = Field(
         default=None, ge=1, strict=True, description="Schema version of the suggested recipe."
     )
@@ -66,6 +69,7 @@ class SubmitSuggestionRequest(BaseModel):
     comments: str | None = None
     profile_version: int | None = Field(default=None, ge=1, strict=True)
     taster_scores: TasterScores = Field(default_factory=dict, max_length=12)
+    member_scores: dict[UUID, TasteScore] = Field(default_factory=dict, max_length=12)
 
 
 class OptimisationInsight(BaseModel):

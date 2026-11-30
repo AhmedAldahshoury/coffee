@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
 from coffee_backend.api.deps import get_current_user
@@ -10,6 +10,7 @@ from coffee_backend.db.models.user import User
 from coffee_backend.db.session import get_db
 from coffee_backend.schemas.brew import BrewCreate, BrewListResponse, BrewRead
 from coffee_backend.services.brew_service import BrewService
+from coffee_backend.services.shared_brews import brew_view
 
 router = APIRouter(prefix="/brews", tags=["brews"])
 
@@ -19,8 +20,9 @@ def create_brew(
     payload: BrewCreate,
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
+    entry_key: Annotated[UUID | None, Header(alias="Idempotency-Key")] = None,
 ):
-    return BrewService(db).create_brew(user.id, payload)
+    return brew_view(BrewService(db).create_brew(user.id, payload, entry_key=entry_key), user.id)
 
 
 @router.get("", response_model=list[BrewRead] | BrewListResponse)
@@ -60,10 +62,22 @@ def list_brews(
         sort_order=sort_order,
     )
 
+    items = [brew_view(brew, user.id) for brew in brews]
     if page is None or page_size is None:
-        return brews
+        return items
 
-    return BrewListResponse(items=brews, page=page, page_size=page_size, total=total)
+    return BrewListResponse(items=items, page=page, page_size=page_size, total=total)
+
+
+@router.get("/shared", response_model=list[BrewRead])
+def received_brews(
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[Session, Depends(get_db)],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> list[BrewRead]:
+    rows = BrewService(db).list_received_brews(user.id, (page - 1) * page_size, page_size)
+    return [brew_view(brew, user.id) for brew in rows]
 
 
 @router.get("/{brew_id}", response_model=BrewRead)
@@ -72,4 +86,4 @@ def get_brew(
     user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ):
-    return BrewService(db).get_brew(user.id, brew_id)
+    return brew_view(BrewService(db).get_brew(user.id, brew_id), user.id)

@@ -19,6 +19,7 @@
       </a>
       <nav class="identity" id="account" aria-label="Account" hidden>
         <span id="account-name"></span>
+        <a id="account-link" class="button subtle" href="/account">Account</a>
         <button id="sign-out" class="button subtle" type="button">Sign out</button>
       </nav>
     </div>
@@ -53,13 +54,58 @@
       </div>
     </section>
 
+    <section id="account-page" class="workspace" aria-labelledby="profile-heading" hidden>
+      <div class="workspace-head">
+        <h1 id="profile-heading">Account</h1>
+        <a href="/" class="history-link">Back to brew</a>
+      </div>
+      <p id="profile-notice" class="notice" role="status" hidden></p>
+      <div class="workspace-grid">
+        <section class="card" aria-labelledby="profile-details">
+          <h2 id="profile-details">Profile</h2>
+          <div class="profile-identity">
+            <div id="profile-avatar"></div>
+            <p id="profile-email" class="muted"></p>
+          </div>
+          <form id="profile-form" class="form-stack">
+            <label class="field" for="display-name">Display name</label>
+            <input id="display-name" maxlength="80" autocomplete="name">
+            <button id="save-profile" class="button primary" type="submit">Save name</button>
+          </form>
+          <form id="photo-form" class="form-stack profile-photo-form">
+            <label class="field" for="profile-photo">Profile photo</label>
+            <input id="profile-photo" type="file" accept="image/jpeg,image/png,image/webp" required>
+            <div class="section-actions">
+              <button class="button secondary" type="submit">Upload photo</button>
+              <button id="remove-photo" class="text-button" type="button" hidden>Remove photo</button>
+            </div>
+          </form>
+        </section>
+        <section class="card" aria-labelledby="connections-heading">
+          <h2 id="connections-heading">Connections</h2>
+          <form id="invite-form" class="form-stack">
+            <label class="field" for="invite-email">Invite by email</label>
+            <input id="invite-email" type="email" required>
+            <button class="button primary" type="submit">Send invitation</button>
+          </form>
+          <h3>Invitations to you</h3>
+          <ul id="incoming-invites" class="member-list"></ul>
+          <h3>Connected members</h3>
+          <ul id="connected-members" class="member-list"></ul>
+        </section>
+      </div>
+    </section>
+
     <section id="workspace" class="workspace" aria-labelledby="workspace-heading" hidden>
       <div class="workspace-head">
         <div>
           <p class="eyebrow">Coffee Optimiser</p>
           <h1 id="workspace-heading">Brew session</h1>
         </div>
-        <a class="history-link" href="#history">View brew history <span aria-hidden="true">↓</span></a>
+        <nav class="history-links" aria-label="History">
+          <a class="history-link" href="#history">Brew history <span aria-hidden="true">↓</span></a>
+          <a class="history-link" href="#shared">Shared with you <span aria-hidden="true">↓</span></a>
+        </nav>
       </div>
       <p id="workspace-notice" class="notice" role="status" hidden></p>
       <div class="workspace-grid">
@@ -86,11 +132,13 @@
                   <button id="add-equipment" class="text-button with-plus" type="button">Add equipment</button>
                 </div>
               </div>
-              <label class="field taster-setup" for="tasters">
-                Who’s tasting?
-                <input id="tasters" type="text" placeholder="Ahmed, Raafat, David" maxlength="780">
-                <span class="field-help">Enter names separated by commas to score the brew for each person.</span>
-              </label>
+              <fieldset id="member-fields" class="taster-setup" aria-describedby="member-help">
+                <legend>Who’s tasting?</legend>
+                <p id="member-help" class="field-help">Leave everyone unchecked to brew solo.</p>
+                <div id="member-options" class="member-options"></div>
+                <p id="member-status" class="field-help" hidden></p>
+                <a class="text-button" href="/account#connections-heading">Manage connections</a>
+              </fieldset>
               <details id="locks" class="locks">
                 <summary>Lock variables for the next suggestion</summary>
                 <fieldset id="lock-fields" class="form-grid">
@@ -99,6 +147,7 @@
               </details>
               <div class="section-actions">
                 <button id="get-recipe" class="button primary" type="submit">Get a recipe</button>
+                <button id="log-past-brew" class="button secondary" type="button">Log a past brew</button>
                 <span class="muted" id="setup-hint"></span>
               </div>
             </form>
@@ -121,8 +170,12 @@
             <form id="result-form">
               <fieldset id="result-fields">
                 <legend class="visually-hidden">Brew result</legend>
+                <label id="past-date-field" class="field" for="past-date" hidden>
+                  Brew date and time
+                  <input id="past-date" type="datetime-local" disabled>
+                </label>
                 <details id="actual" class="locks">
-                  <summary>Edit the settings you brewed</summary>
+                  <summary id="actual-heading">Edit the settings you brewed</summary>
                   <div id="actual-fields" class="form-grid"></div>
                 </details>
                 <div class="result-inputs">
@@ -145,6 +198,7 @@
               <div class="section-actions">
                 <button id="submit-result" type="submit" class="button primary">Save brew</button>
                 <button id="continue-brew" type="button" class="button secondary" hidden>Plan next brew</button>
+                <button id="discard-draft" type="button" class="button secondary" hidden>Cancel</button>
               </div>
             </form>
           </section>
@@ -160,6 +214,12 @@
           <section class="card history-list" aria-labelledby="history-heading">
             <div class="section-head"><h2 id="history-heading">Recent brews</h2></div>
             <div id="brew-history"><p class="muted">No brews for this setup yet.</p></div>
+          </section>
+          <section id="shared" class="card history-list" aria-labelledby="shared-heading">
+            <div class="section-head"><h2 id="shared-heading">Shared with you</h2></div>
+            <div id="shared-history"><p class="muted">Brews you taste with connected members will appear here.</p></div>
+            <p id="shared-notice" class="notice" role="status" hidden></p>
+            <button id="more-shared" class="button secondary history-more" type="button" hidden>Load earlier shared brews</button>
           </section>
         </aside>
       </div>

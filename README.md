@@ -17,6 +17,10 @@ coffee api run --host 127.0.0.1 --port 8000
 
 Open `http://127.0.0.1:8000/` for the web app or `/docs` for the API reference. Register a local account, then select a method and add or select a coffee. You can brew without a named coffee or equipment profile.
 
+Open **Account** to edit your display name and photo. Under **Connections**, use the other
+person’s registered email to invite them. They can accept from their own **Account** page.
+An accepted connection appears for both accounts.
+
 For PostgreSQL 16 with Docker Compose, copy `.env.example` to `.env` and remove the example SQLite `DATABASE_URL` line. Then run `docker compose up --build`. The API waits for PostgreSQL, migrates the database, and serves the same UI on port 8000. Set a custom URL if needed. Use the `postgres` hostname and matching credentials for the included database.
 
 For a Synology NAS, use the [Container Manager setup](docs/synology.md). It includes persistent
@@ -26,25 +30,30 @@ PostgreSQL storage and a gateway for DSM's HTTPS reverse proxy.
 
 All paths below are relative to `/api/v1`. Private endpoints accept `Authorization: Bearer <access_token>`.
 
-### Brew for named tasters
+### Brew with connected members
 
-Enter names such as **Ahmed, Raafat, David** in **Who’s tasting?**, get one recipe, and brew
-one batch. The signed-in brewer enters a separate score from 0 to 10 for each person and
-saves the batch once. Use the same names for future tastings. Matching ignores case and
-the order of the names.
+Accept a connection in **Account** first. Select the connected accounts tasting your coffee
+under **Who’s tasting?**. The brewer can include their own account or brew for other people.
+Get one recipe, brew one batch, then enter an individual score from 0 to 10 for each selected
+person. The brewer sees everyone's scores. Each participant sees the same brew and their own
+score under **Shared with you** after signing in.
 
-Optuna stores one objective per selected taster. Later, enter one name to see that person's
-highest-rated recipe and request a suggestion for them, or enter several names to see
-recipes worth comparing for that group. Where tastes disagree, a recipe appears in the
-group comparison if no other logged recipe scored at least as high for everyone and
-higher for someone. Each group study can use earlier brews with scores for all selected
-people, even if other tasters were also present. Keep the coffee, equipment, and method
-consistent when comparing recipes.
+Optuna uses a separate objective for each selected account. Choose a group again to see its
+individual favorites and recipes worth comparing. A recipe appears in the group comparison
+if no other eligible logged recipe scored at least as high for everyone and higher for
+someone. A participant can ask for a recipe using the shared setup, and their own score
+then helps inform personal suggestions for that method, coffee, and equipment.
 
-For API use, include `"tasters":["Ahmed","Raafat","David"]` in the suggestion request.
-Submit `"taster_scores":{"Ahmed":9,"Raafat":8,"David":5}` with your actual recipe.
-Read per-person favorites and group candidates from `GET /analytics/tasting-recipes`,
-passing each name as a separate `tasters` query parameter along with the brewing context.
+Use **Log a past brew** to enter a recipe with its original timestamp, notes, and ratings.
+It follows the same account-sharing rules. Compatible historical brews are considered
+when Optuna next uses that setup.
+
+For API use, include one or more account UUIDs in `member_ids` on the suggestion request,
+then submit `member_scores` as a JSON object keyed by those IDs. Read shared history from
+`GET /brews/shared`. Read favorites and group candidates from `GET /analytics/member-recipes`
+using a repeated `member_ids` query parameter. Historical entries can go straight to
+`POST /brews`, with their original `brewed_at`. Reuse the same `Idempotency-Key` UUID on
+an exact retry. Existing guest tastings are still stored under the brewer's account.
 
 ### Standard brew workflow
 

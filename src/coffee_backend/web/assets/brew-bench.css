@@ -125,9 +125,10 @@ h2 { font-size: 1.8rem; line-height: 1.15; }
 .workspace-head h1 { font-size: clamp(2.9rem, 6vw, 4.7rem); }
 .history-link { font-size: .85rem; white-space: nowrap; text-underline-offset: 4px; }
 .history-link span { margin-left: 4px; }
+.history-links { display: flex; flex-wrap: wrap; gap: 7px 16px; }
 .workspace-grid { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(285px, 1fr); gap: 20px; align-items: start; }
 .session-column, .history-column { display: grid; gap: 18px; }
-.history-column { scroll-margin-top: 20px; }
+.history-column, #shared { scroll-margin-top: 20px; }
 .card {
   background: var(--paper);
   border: 1px solid var(--rule);
@@ -163,8 +164,23 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .form-grid .check { margin-top: 5px; font-size: .77rem; }
 .field-help { color: var(--muted); font-size: .78rem; font-weight: 400; line-height: 1.3; }
 .taster-setup, .taster-scores { margin-top: 14px; }
+.taster-setup { border-top: 1px solid var(--rule); padding-top: 8px; }
+.taster-setup legend { font-size: .87rem; font-weight: 650; padding-right: 6px; }
+.taster-setup p { margin: 0 0 9px; }
+.member-options { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 9px; }
+.member-options:empty { margin-bottom: 0; }
+.member-options .check { border: 1px solid var(--rule); border-radius: 7px; padding: 5px 9px; overflow-wrap: anywhere; }
+.member-options .check:has(input:checked) { background: #e6eee3; border-color: #9baea0; }
 .taster-scores legend { margin-bottom: 8px; }
+#past-date-field { margin-top: 14px; }
 .tasting-recipe { margin: 12px 0; overflow-wrap: anywhere; }
+.profile-identity, .member-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.profile-identity { margin: 16px 0; }
+.profile-photo-form { margin-top: 20px; }
+.profile-avatar { width: 48px; height: 48px; border-radius: 50%; object-fit: cover; }
+.profile-avatar-placeholder { display: inline-grid; place-items: center; background: var(--pine); color: white; }
+.member-list { list-style: none; padding: 0; }
+.member-list li { border-top: 1px solid var(--rule); padding: 10px 0; overflow-wrap: anywhere; }
 .locks { margin-top: 15px; padding: 13px 0 0; border-top: 1px solid var(--rule); }
 .locks summary { cursor: pointer; }
 .locks .form-grid { margin-top: 14px; }
@@ -239,6 +255,12 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .history-list .history-note { display: block; margin: 5px 0 0; }
 .history-list .history-score { justify-self: end; font-weight: 750; max-width: 22ch; text-align: end; }
 .history-list .history-repeat { margin-top: 4px; }
+.history-list .shared-context { display: block; font-weight: 650; }
+.history-list .shared-action { display: block; margin-top: 7px; }
+.shared-recipe { margin-top: 8px; }
+.shared-recipe .recipe-values { grid-template-columns: 1fr 1fr; margin: 7px 0; }
+.shared-recipe .recipe-values div:last-child:nth-child(odd) { grid-column: span 2; }
+.history-more { margin-top: 14px; }
 .add-dialog { width: min(410px, calc(100% - 28px)); border: 1px solid var(--rule); border-radius: 14px; padding: 25px; background: var(--paper); color: var(--ink); }
 .add-dialog::backdrop { background: rgb(18 36 28 / 65%); }
 .add-dialog label { margin: 12px 0 6px; }

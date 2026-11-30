@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from coffee_backend.schemas.common import TimestampedSchema
+from coffee_backend.schemas.tasting import TasteScore
 
 
 class BrewCreate(BaseModel):
@@ -23,10 +24,13 @@ class BrewCreate(BaseModel):
     comments: str | None = None
     tags: list[str] | None = None
     extra_data: dict[str, object] | None = None
+    member_scores: dict[UUID, TasteScore | None] | None = Field(default=None, max_length=12)
 
 
 class BrewRead(TimestampedSchema, BrewCreate):
+    user_id: UUID
     taster_scores: dict[str, float | None] | None = None
+    member_names: dict[UUID, str] | None = None
 
 
 class BrewListResponse(BaseModel):

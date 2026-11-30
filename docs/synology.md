@@ -7,8 +7,10 @@ The first build needs access to Docker Hub and PyPI.
 
 ## Install the project
 
-1. Copy this project to a folder such as `/volume1/docker/coffee`. Keep
-   `compose.synology.yml`, `docker/`, `deploy/`, and `src/` in that folder.
+1. Copy the full release to a folder such as `/volume1/docker/coffee`. The image
+   build uses `pyproject.toml`, `README.md`, `alembic.ini`, and the complete `src/`
+   and `docker/` directories. Keep `compose.synology.yml` and `deploy/` beside them
+   in the same project folder.
 2. Copy `.env.synology.example` to `.env` in the project folder. Generate two different values
    by running `openssl rand -hex 32` twice. Put one in `POSTGRES_PASSWORD` and the other in
    `JWT_SECRET`. Keep the file private and save these values for future updates and restores.
@@ -69,10 +71,22 @@ sudo docker compose -p coffee -f compose.synology.yml exec -T postgres \
   pg_dump --format=custom --no-owner --no-acl -U coffee coffee > "coffee-$(date +%F).dump"
 ```
 
-Replace the project files with the new release while keeping `.env`. Run the same
-`up -d --build` command, wait for readiness, and sign in to confirm your brew history.
-Keep the named volume when stopping or recreating the project. In the GUI, leave any option
-to delete volumes unchecked.
+Update the checkout or copy the release's `src/`, `pyproject.toml`, `README.md`,
+`alembic.ini`, and `docker/` into the existing project folder. Keep the Compose project
+name, `.env`, and your local Compose and gateway settings. This preserves any LAN address
+and DSM reverse-proxy destination you configured. The rebuild installs dependencies
+from the new `pyproject.toml`.
+
+```sh
+sudo docker compose -p coffee -f compose.synology.yml config --quiet
+sudo docker compose -p coffee -f compose.synology.yml up -d --build
+sudo docker compose -p coffee -f compose.synology.yml ps
+curl --fail http://127.0.0.1:8088/health/ready
+```
+
+Use your existing project name and configured port. Wait for readiness, then open the existing
+HTTPS hostname and sign in to confirm your account and brew history. Keep the named volume when
+stopping or recreating the project. In the GUI, leave any option to delete volumes unchecked.
 
 To test a restore, use a separate project folder, a different name such as `coffee-restore`,
 and a different `COFFEE_PORT`. Start only PostgreSQL so the target database is empty.

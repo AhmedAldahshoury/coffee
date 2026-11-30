@@ -1,10 +1,13 @@
+import { setupAccountPage } from "./account.js";
+
 const API = "/api/v1";
+const SHARED_PAGE_SIZE = 20;
 const byId = (id) => document.getElementById(id);
 const controls = {
   variant: byId("variant"),
   bean: byId("bean"),
   equipment: byId("equipment"),
-  tasters: byId("tasters"),
+  members: byId("member-fields"),
   recipe: byId("get-recipe"),
   repeat: byId("repeat-best"),
   score: byId("score"),
@@ -45,7 +48,7 @@ const PARAMETER_UNITS = {
 const state = {
   token: readStorage(sessionStorage, "token"),
   user: null,
-  catalog: { variants: [], beans: [], equipment: [] },
+  catalog: { variants: [], beans: [], equipment: [], members: [] },
   profile: null,
   draft: null,
   best: null,
@@ -53,6 +56,9 @@ const state = {
   assetType: null,
   busy: false,
   contextRevision: 0,
+  sharedRevision: 0,
+  sharedPage: 0,
+  sharedBrews: [],
 };
 const dateFormat = Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const numberFormat = Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
@@ -106,27 +112,30 @@ function errorMessage(body, fallback) {
 }
 
 class RequestError extends Error {
-  constructor(status, message) {
+  constructor(status, message, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
-async function request(path, { json, auth = true } = {}) {
+async function request(path, { json, form, method, idempotencyKey, image = false, auth = true } = {}) {
   const headers = { Accept: "application/json" };
   if (auth && state.token) headers.Authorization = `Bearer ${state.token}`;
   if (json !== undefined) headers["Content-Type"] = "application/json";
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   let response;
   try {
     response = await fetch(API + path, {
-      method: json === undefined ? "GET" : "POST",
+      method: method ?? (json === undefined ? "GET" : "POST"),
       headers,
-      body: json === undefined ? undefined : JSON.stringify(json),
+      body: form ?? (json === undefined ? undefined : JSON.stringify(json)),
       cache: "no-store",
     });
   } catch {
     throw new RequestError(0, "The server could not be reached. Check your connection and try again.");
   }
+  if (image && response.ok) return response.blob();
   let body;
   try {
     body = await response.json();
@@ -136,17 +145,66 @@ async function request(path, { json, auth = true } = {}) {
   if (!response.ok) {
     if (response.status === 401 && auth && state.token) endSession("Your session expired. Sign in to continue.");
     const fallback = response.status >= 500 ? "The server could not finish this request. Try again." : "The request could not be completed.";
-    throw new RequestError(response.status, errorMessage(body, fallback));
+    throw new RequestError(response.status, errorMessage(body, fallback), body?.code);
   }
   return body;
 }
+
+const loadAccountPage = setupAccountPage({ request, byId, make, notice });
 
 function variantName(variant) {
   return VARIANT_NAMES[variant] ?? variant?.replaceAll("_", " ") ?? "";
 }
 
 function coffeeName(beanId) {
-  return state.catalog.beans.find(({ id }) => id === beanId)?.name ?? "Unassigned coffee";
+  if (!beanId) return "Unassigned coffee";
+  return state.catalog.beans.find(({ id }) => id === beanId)?.name ?? "Shared coffee";
+}
+
+function memberName(memberId, names = {}) {
+  if (names?.[memberId]) return names[memberId];
+  if (memberId === state.user?.id) return "You";
+  const member = state.catalog.members.find(({ id }) => id === memberId);
+  return member?.name ?? member?.email ?? "Member";
+}
+
+function memberLabels(ids, names) {
+  const members = ids.map((id) => ({ id, name: memberName(id, names) }));
+  const counts = new Map();
+  for (const { name } of members) {
+    const key = name.toLowerCase();
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return members.map(({ id, name }) => {
+    if (counts.get(name.toLowerCase()) === 1) return { id, name };
+    const email = id === state.user?.id ? state.user.email :
+      state.catalog.members.find((member) => member.id === id)?.email;
+    return { id, name: email ? `${name} (${email})` : name };
+  });
+}
+
+function snapshotMemberNames(ids) {
+  return Object.fromEntries(memberLabels(ids).map(({ id, name }) => [id, name]));
+}
+
+function renderMemberOptions(context) {
+  const selected = context.member_ids ?? [];
+  const assigned = new Set([state.user.id, ...state.catalog.members.map(({ id }) => id)]);
+  const memberIds = [...assigned, ...selected.filter((id) => !assigned.has(id))];
+  const options = memberLabels(memberIds, state.draft?.memberNames).map(({ id, name }) => {
+    const input = make("input");
+    input.type = "checkbox";
+    input.value = id;
+    input.checked = selected.includes(id);
+    const label = make("label", "check");
+    label.append(input, document.createTextNode(name));
+    return label;
+  });
+  byId("member-options").replaceChildren(...options);
+  const legacy = context.tasters ?? [];
+  const status = byId("member-status");
+  status.hidden = !legacy.length;
+  status.textContent = legacy.length ? `Guest tasters for this saved recipe: ${legacy.join(", ")}` : "";
 }
 
 function currentContext() {
@@ -156,7 +214,7 @@ function currentContext() {
     variant_id: variant?.value,
     bean_id: controls.bean.value || null,
     equipment_id: controls.equipment.value || null,
-    tasters: controls.tasters.value.split(",").map((name) => name.trim()).filter(Boolean),
+    member_ids: Array.from(byId("member-options").querySelectorAll(":checked"), ({ value }) => value),
   };
 }
 
@@ -182,19 +240,31 @@ function fillSelect(select, options, selected, placeholder) {
 }
 
 function applyContext(context = {}) {
-  controls.tasters.value = (context.tasters ?? []).join(", ");
+  renderMemberOptions(context);
   const selectedVariant = context.variant_id || "aeropress_standard";
   fillSelect(controls.variant, state.catalog.variants, selectedVariant);
-  fillSelect(controls.bean, state.catalog.beans.map((bean) => ({
+  const beans = state.catalog.beans.map((bean) => ({
     value: bean.id,
     label: bean.roaster ? `${bean.name} · ${bean.roaster}` : bean.name,
-  })), context.bean_id, "Unassigned coffee");
-  fillSelect(controls.equipment, state.catalog.equipment
+  }));
+  if (context.bean_id && !beans.some(({ value }) => value === context.bean_id)) {
+    beans.push({ value: context.bean_id, label: "Shared coffee" });
+  }
+  fillSelect(controls.bean, beans, context.bean_id, "Unassigned coffee");
+  const equipment = state.catalog.equipment
     .filter(({ method }) => method === currentContext().method_id)
     .map((gear) => ({
       value: gear.id,
       label: gear.details?.name ?? gear.grinder_model ?? gear.filter_type ?? "Equipment",
-    })), context.equipment_id, "No equipment selected");
+      method: gear.method,
+    }));
+  const knownEquipment = state.catalog.equipment.some(({ id }) => id === context.equipment_id);
+  if (context.equipment_id && !knownEquipment) {
+    equipment.push({
+      value: context.equipment_id, label: "Shared equipment", method: context.method_id,
+    });
+  }
+  fillSelect(controls.equipment, equipment, context.equipment_id, "No equipment selected");
 }
 
 function saveDraft() {
@@ -211,6 +281,9 @@ function resetResult() {
   byId("actual-fields").replaceChildren();
   byId("actual").open = false;
   byId("result-form").reset();
+  byId("past-date").disabled = true;
+  byId("past-date").required = false;
+  byId("discard-draft").hidden = true;
   notice("result-notice", "");
   clearTimers();
 }
@@ -221,9 +294,13 @@ function endSession(message = "") {
   state.draft = null;
   state.best = null;
   state.contextRevision++;
+  state.sharedRevision++;
+  state.sharedPage = 0;
+  state.sharedBrews = [];
   writeStorage(sessionStorage, "token", null);
   byId("account").hidden = true;
   byId("workspace").hidden = true;
+  byId("account-page").hidden = true;
   byId("welcome").hidden = false;
   byId("password").value = "";
   byId("locks").open = false;
@@ -270,11 +347,21 @@ async function signIn(event) {
 }
 
 async function openWorkspace() {
-  const [user, methods, beans, equipment] = await Promise.all([
+  if (window.location.pathname === "/account") {
+    state.user = await request("/auth/me");
+    byId("account-name").textContent = state.user.name ?? state.user.email;
+    byId("account").hidden = false;
+    byId("account-page").hidden = false;
+    byId("welcome").hidden = true;
+    await loadAccountPage();
+    return;
+  }
+  const [user, methods, beans, equipment, connections] = await Promise.all([
     request("/auth/me"),
     request("/methods", { auth: false }),
     request("/beans"),
     request("/equipment"),
+    request("/account/connections"),
   ]);
   state.user = user;
   state.catalog = {
@@ -283,27 +370,29 @@ async function openWorkspace() {
         .map((value) => ({ value, method: method_id, label: variantName(value) }))),
     beans,
     equipment,
+    members: connections.members.map(({ member }) => member),
   };
   state.draft = readStorage(localStorage, `draft:${user.id}`);
   applyContext(state.draft?.context ?? readStorage(localStorage, `context:${user.id}`) ?? {});
-  byId("account-name").textContent = user.email;
+  byId("account-name").textContent = user.name ?? user.email;
   byId("account").hidden = false;
   byId("workspace").hidden = false;
   byId("welcome").hidden = true;
   notice("workspace-notice", "");
   updateSetupControls();
   if (state.draft?.suggestion?.id) await recoverDraft();
-  await refreshContext();
+  else if (state.draft?.manual) await showDraft();
+  await Promise.all([refreshContext(), refreshSharedHistory()]);
 }
 
 function updateSetupControls() {
   const active = Boolean(state.draft);
   for (const control of [
-    controls.variant, controls.bean, controls.equipment, controls.tasters, controls.recipe,
-    byId("add-bean"), byId("add-equipment"), byId("lock-fields"),
+    controls.variant, controls.bean, controls.equipment, controls.members, controls.recipe,
+    byId("add-bean"), byId("add-equipment"), byId("lock-fields"), byId("log-past-brew"),
   ]) control.disabled = active || state.busy;
   controls.repeat.disabled = !canRepeat();
-  document.querySelectorAll("[data-tasting-repeat]").forEach((button) => {
+  document.querySelectorAll("[data-tasting-repeat], [data-shared-action]").forEach((button) => {
     button.disabled = !canRepeat();
   });
   byId("setup-locked").hidden = !active;
@@ -312,11 +401,15 @@ function updateSetupControls() {
 }
 
 async function refreshContext() {
-  const context = currentContext();
+  const context = state.draft?.context ?? currentContext();
   if (!context.method_id) return;
   const revision = ++state.contextRevision;
-  const tasting = context.tasters.length > 0;
-  const historyQuery = contextQuery(context, { unassigned: true });
+  const memberCount = context.member_ids?.length ?? 0;
+  const guestCount = context.tasters?.length ?? 0;
+  const tasting = memberCount || guestCount;
+  const endpoint = memberCount ? "member-recipes" : guestCount ? "tasting-recipes" : "best-recipe";
+  const { member_ids, tasters, ...setup } = context;
+  const historyQuery = contextQuery(setup, { unassigned: true });
   historyQuery.delete("method_id");
   historyQuery.set("method", context.method_id);
   historyQuery.set("page", "1");
@@ -326,14 +419,14 @@ async function refreshContext() {
   controls.repeat.hidden = true;
   const [profile, best, history] = await Promise.allSettled([
     getProfile(context),
-    request(`/analytics/${tasting ? "tasting-recipes" : "best-recipe"}?${contextQuery(context)}`),
+    request(`/analytics/${endpoint}?${contextQuery(context)}`),
     tasting ? Promise.resolve(null) : request(`/brews?${historyQuery}`),
   ]);
   if (revision !== state.contextRevision) return;
   state.profile = profile.status === "fulfilled" ? profile.value : null;
   renderParameterFields(byId("lock-fields"), fieldsFor(state.profile), {}, true);
   byId("best-heading").textContent = tasting ? "Tasting results" : "Highest-rated brew";
-  if (tasting) renderTastingRecipes(best.status === "fulfilled" ? best.value : null, context.tasters);
+  if (tasting) renderTastingRecipes(best.status === "fulfilled" ? best.value : null, tasting, !guestCount);
   else renderBest(best.status === "fulfilled" ? best.value : null);
   if (best.status === "rejected") {
     byId("best-recipe").replaceChildren(make("p", "muted", best.reason.message));
@@ -478,7 +571,12 @@ async function requestRecipe(repeatBrewId = null) {
   notice("workspace-notice", repeatBrewId ? "Preparing this recipe again…" : "Finding a recipe…");
   try {
     const suggestion = await request("/optimisation/suggest", { json: { ...context, ...extra } });
-    state.draft = { suggestion, context, actual: suggestion.suggested_params };
+    state.draft = {
+      suggestion,
+      context,
+      actual: suggestion.suggested_params,
+      memberNames: snapshotMemberNames(context.member_ids),
+    };
     saveDraft();
     notice("workspace-notice", "");
     await showDraft({ focus: true });
@@ -504,16 +602,15 @@ async function recoverDraft() {
         bean_id: refreshed.bean_id,
         equipment_id: refreshed.equipment_id,
         tasters: refreshed.tasters ?? [],
+        member_ids: refreshed.member_ids ?? draft.context.member_ids ?? [],
       };
       applyContext(draft.context);
     }
     saveDraft();
   } catch (error) {
     if (error.status === 404) {
-      state.draft = null;
-      saveDraft();
+      beginNewPlan();
       notice("workspace-notice", "The saved suggestion is unavailable. You can get a new recipe.");
-      updateSetupControls();
       return;
     }
     if (state.draft !== draft) return;
@@ -526,8 +623,14 @@ async function showDraft({ focus = false } = {}) {
   const draft = state.draft;
   if (!draft) return;
   const { context, suggestion } = draft;
-  byId("recipe-card").hidden = false;
+  byId("recipe-card").hidden = Boolean(draft.manual);
   byId("result-card").hidden = false;
+  byId("result-heading").textContent = draft.manual ? "Log a past brew" : "Log the brew";
+  byId("actual-heading").textContent = draft.manual ? "Brew settings" : "Edit the settings you brewed";
+  byId("past-date-field").hidden = !draft.manual;
+  byId("past-date").disabled = !draft.manual;
+  byId("past-date").required = Boolean(draft.manual);
+  byId("past-date").value = draft.brewedAt ?? "";
   byId("recipe-context").textContent = `${variantName(context.variant_id)} · ${coffeeName(context.bean_id)}`;
   byId("recipe-heading").textContent = isCompleted(suggestion) ? "Recipe brewed" : "Your recipe";
   renderValues(byId("recipe-values"), displayedParameters(draft));
@@ -536,17 +639,17 @@ async function showDraft({ focus = false } = {}) {
     draft.actual ?? suggestion.suggested_params, false,
   );
   controls.score.value = draft.score ?? "";
-  renderTasterScores(suggestion.tasters ?? [], draft.tasterScores ?? {});
+  renderTasterScores(draft);
   controls.failed.checked = draft.failed ?? false;
   controls.comments.value = draft.comments ?? "";
   byId("actual").open = Boolean(draft.edited);
   updateScoreField();
   updateResultControls();
-  if (focus) byId("recipe-heading").scrollIntoView({ block: "start", behavior: "smooth" });
+  if (focus) byId(draft.manual ? "result-heading" : "recipe-heading").scrollIntoView({ block: "start", behavior: "smooth" });
 
   const [profile] = await Promise.allSettled([
     getProfile(context, draft.payload?.profile_version ?? suggestion.profile_version),
-    refreshSteps(false),
+    draft.manual ? Promise.resolve() : refreshSteps(false),
   ]);
   if (state.draft !== draft || profile.status !== "fulfilled" || draft.payload) return;
   renderParameterFields(
@@ -554,6 +657,40 @@ async function showDraft({ focus = false } = {}) {
     draft.actual ?? suggestion.suggested_params, false,
   );
   renderValues(byId("recipe-values"), displayedParameters(draft), profile.value.parameters);
+}
+
+function localNow() {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+async function logPastBrew() {
+  if (state.busy || state.draft) return;
+  const context = currentContext();
+  if (!context.method_id) return;
+  state.busy = true;
+  updateSetupControls();
+  notice("workspace-notice", "");
+  try {
+    const profile = await getProfile(context);
+    const parameters = Object.fromEntries(profile.parameters.map(({ name, default: value }) => [name, value]));
+    state.draft = {
+      manual: true,
+      context,
+      suggestion: { profile_version: profile.schema_version, suggested_params: parameters },
+      memberNames: snapshotMemberNames(context.member_ids),
+      actual: parameters,
+      brewedAt: localNow(),
+      edited: true,
+    };
+    saveDraft();
+    await showDraft({ focus: true });
+  } catch (error) {
+    notice("workspace-notice", error.message, true);
+  } finally {
+    state.busy = false;
+    updateSetupControls();
+  }
 }
 
 async function refreshSteps(useActual) {
@@ -661,7 +798,7 @@ function timerControls(seconds, step) {
 }
 
 function updateScoreField() {
-  const individual = Boolean(state.draft?.suggestion.tasters?.length);
+  const individual = Boolean(state.draft && resultRoster(state.draft));
   byId("solo-score").hidden = individual;
   byId("taster-scores").hidden = !individual;
   controls.score.disabled = individual || controls.failed.checked;
@@ -669,19 +806,34 @@ function updateScoreField() {
   byId("taster-scores").disabled = !individual || controls.failed.checked;
 }
 
-function renderTasterScores(tasters, values) {
-  const fields = tasters.map((name, index) => {
+function resultRoster(draft) {
+  const members = draft.suggestion.member_ids ?? draft.context.member_ids ?? [];
+  const guests = draft.suggestion.tasters ?? draft.context.tasters ?? [];
+  if (members.length) {
+    const names = { ...draft.memberNames, ...draft.suggestion.member_names };
+    return {
+      field: "member_scores",
+      tasters: memberLabels(members, names),
+    };
+  }
+  if (guests.length) return { field: "taster_scores", tasters: guests.map((id) => ({ id, name: id })) };
+  return null;
+}
+
+function renderTasterScores(draft) {
+  const roster = resultRoster(draft);
+  const fields = (roster?.tasters ?? []).map(({ id, name }, index) => {
     const label = make("label", "field", name);
     const input = make("input");
     input.id = `taster-score-${index}`;
-    input.dataset.taster = name;
+    input.dataset.taster = id;
     input.type = "number";
     input.min = "0";
     input.max = "10";
     input.step = "any";
     input.inputMode = "decimal";
     input.required = true;
-    input.value = values[name] ?? "";
+    input.value = draft.tasterScores?.[id] ?? "";
     label.append(input);
     return label;
   });
@@ -700,6 +852,7 @@ function rememberResultFields() {
   draft.failed = controls.failed.checked;
   draft.comments = controls.comments.value;
   draft.edited = byId("actual").open;
+  if (draft.manual) draft.brewedAt = byId("past-date").value;
   saveDraft();
 }
 
@@ -710,16 +863,54 @@ function updateResultControls() {
   controls.submit.hidden = done;
   controls.submit.textContent = payload ? "Retry saving brew" : "Save brew";
   byId("continue-brew").hidden = !done;
+  const discard = byId("discard-draft");
+  discard.hidden = done || Boolean(payload) || (!state.draft.manual && !state.draft.connectionUnavailable);
+  discard.textContent = state.draft.manual ? "Cancel" : "Discard unsaved brew";
   if (done) {
-    const explanation = failed && suggestion.tasters?.length
-      ? "Failed brew saved in the tasting history."
-      : suggestion.feedback_status === "ineligible"
-      ? "Brew saved to your journal. These settings are outside the study and won’t influence suggestions."
-      : "Brew saved. Your next suggestions can use this result.";
+    let explanation = "Brew saved. Your next suggestions can use this result.";
+    if (state.draft.manual) explanation = "Past brew saved to your journal.";
+    else if (failed && resultRoster(state.draft)) explanation = "Failed brew saved in the tasting history.";
+    else if (suggestion.feedback_status === "ineligible") {
+      explanation = "Brew saved to your journal. These settings are outside the study and won’t influence suggestions.";
+    }
     notice("result-notice", explanation);
   } else if (isPending(suggestion)) {
     notice("result-notice", "Brew saved. Feedback is pending. Retry to finish recording it.");
   }
+}
+
+function buildResultPayload(draft) {
+  const roster = resultRoster(draft);
+  const payload = {
+    parameters: draft.actual,
+    brewed_at: draft.manual ? new Date(draft.brewedAt).toISOString() : new Date().toISOString(),
+    comments: draft.comments.trim() || null,
+    profile_version: draft.suggestion.profile_version ?? null,
+  };
+  if (!roster) payload.score = draft.failed ? null : Number(draft.score);
+  if (roster && (!draft.failed || draft.manual)) {
+    payload[roster.field] = Object.fromEntries(roster.tasters.map(({ id }) => [
+      id, draft.failed ? null : Number(draft.tasterScores[id]),
+    ]));
+  }
+  if (draft.manual) {
+    const { method_id, variant_id, bean_id, equipment_id } = draft.context;
+    Object.assign(payload, {
+      method: method_id, variant_id, bean_id, equipment_id, status: draft.failed ? "failed" : "ok",
+    });
+  } else {
+    payload.failed = draft.failed;
+  }
+  return payload;
+}
+
+function newIdempotencyKey() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
 async function submitResult(event) {
@@ -728,39 +919,30 @@ async function submitResult(event) {
   if (!draft || isCompleted(draft.suggestion) || controls.submit.disabled) return;
   if (!draft.payload) {
     rememberResultFields();
-    const individual = Boolean(draft.suggestion.tasters?.length);
-    draft.payload = {
-      parameters: draft.actual,
-      brewed_at: new Date().toISOString(),
-      score: draft.failed || individual ? null : Number(draft.score),
-      ...(individual && !draft.failed ? {
-        taster_scores: Object.fromEntries(
-          Object.entries(draft.tasterScores).map(([name, value]) => [name, Number(value)]),
-        ),
-      } : {}),
-      failed: draft.failed,
-      comments: draft.comments.trim() || null,
-      profile_version: draft.suggestion.profile_version ?? null,
-    };
-    saveDraft();
+    draft.payload = buildResultPayload(draft);
   }
+  if (draft.manual) draft.idempotencyKey ??= newIdempotencyKey();
+  saveDraft();
   controls.submit.disabled = true;
   byId("result-fields").disabled = true;
   notice("result-notice", "Saving your brew…");
   try {
-    const suggestion = await request(`/optimisation/suggestions/${encodeURIComponent(draft.suggestion.id)}/submit`, {
-      json: draft.payload,
-    });
+    const path = draft.manual ? "/brews" : `/optimisation/suggestions/${encodeURIComponent(draft.suggestion.id)}/submit`;
+    const result = await request(path, { json: draft.payload, idempotencyKey: draft.idempotencyKey });
     if (state.draft !== draft) return;
-    draft.suggestion = suggestion;
+    draft.suggestion = draft.manual ? {
+      ...draft.suggestion, brew_id: result.id, actual_params: result.parameters, status: "applied",
+    } : result;
     saveDraft();
     updateSetupControls();
     await showDraft();
-    await refreshContext();
+    await Promise.all([refreshContext(), refreshSharedHistory()]);
   } catch (error) {
     if (state.draft !== draft) return;
-    if (error.status === 422 || error.status === 400) {
+    if (error.status === 422 || error.status === 400 || error.code === "member_not_connected") {
       draft.payload = null;
+      draft.idempotencyKey = null;
+      if (error.code === "member_not_connected") draft.connectionUnavailable = true;
       saveDraft();
     }
     updateResultControls();
@@ -792,16 +974,24 @@ function renderBest(best) {
   target.replaceChildren(score, ...(stats.length ? [make("p", "muted", stats.join(" · "))] : []), values);
 }
 
-function ratingSummary(scores) {
-  return Object.entries(scores ?? {}).filter(([, score]) => score != null)
-    .map(([name, score]) => `${name} ${numberFormat.format(score)}`).join(" · ");
+function ratingSummary(brew) {
+  const members = brew.member_scores;
+  return Object.entries(members ?? brew.taster_scores ?? {})
+    .filter(([, score]) => score != null)
+    .map(([key, score]) => {
+      const name = members ? memberName(key, brew.member_names) : key;
+      return `${name} ${numberFormat.format(score)}`;
+    })
+    .join(" · ");
 }
 
-function tastingRecipe(label, brew) {
+function tastingRecipe(label, brew, allowRepeat) {
   const details = make("details", "tasting-recipe");
   const title = make("summary", "", label);
   const values = make("dl", "recipe-values");
   renderValues(values, brew.parameters);
+  details.append(title, values);
+  if (!allowRepeat) return details;
   const repeat = make("button", "button inverse", "Brew this recipe");
   repeat.type = "button";
   repeat.dataset.tastingRepeat = "";
@@ -811,48 +1001,105 @@ function tastingRecipe(label, brew) {
     if (state.draft) beginNewPlan();
     requestRecipe(brew.id);
   });
-  details.append(title, values, repeat);
+  details.append(repeat);
   return details;
 }
 
-function renderTastingRecipes(result, tasters) {
+function renderTastingRecipes(result, tasterCount, allowRepeat) {
   state.best = null;
   controls.repeat.hidden = true;
   const target = byId("best-recipe");
   const cards = (result?.favorites ?? []).map(({ name, score, brew }) =>
-    tastingRecipe(`${name}’s highest score · ${numberFormat.format(score)} / 10`, brew),
+    tastingRecipe(`${name}’s highest score · ${numberFormat.format(score)} / 10`, brew, allowRepeat),
   );
   if (!cards.length) cards.push(make("p", "muted", "Individual scores will show up after a tasting."));
-  if (tasters.length > 1 && result?.candidates.length) {
+  if (tasterCount > 1 && result?.candidates?.length) {
     cards.push(make("h3", "", "Recipes to compare"));
-    result.candidates.forEach((brew) => cards.push(tastingRecipe(ratingSummary(brew.taster_scores), brew)));
+    result.candidates.forEach((brew) => cards.push(tastingRecipe(ratingSummary(brew), brew, allowRepeat)));
   }
   target.replaceChildren(...cards);
 }
 
-function renderHistory(brews) {
-  const history = byId("brew-history");
+function renderHistory(brews, { shared = false } = {}) {
+  const history = byId(shared ? "shared-history" : "brew-history");
   if (!brews.length) {
-    history.replaceChildren(make("p", "muted", "No brews for this setup yet."));
+    const empty = shared ? "Brews you taste with connected members will appear here." : "No brews for this setup yet.";
+    history.replaceChildren(make("p", "muted", empty));
     return;
   }
   const list = make("ul");
   for (const brew of brews) {
     const row = make("li");
     const details = make("div");
+    if (shared) {
+      const setup = `${variantName(brew.variant_id)} · ${coffeeName(brew.bean_id)}`;
+      details.append(make("span", "shared-context", setup));
+    }
     const rawTimestamp = brew.brewed_at;
     const timestamp = new Date(/(?:Z|[+-]\d\d:\d\d)$/.test(rawTimestamp) ? rawTimestamp : `${rawTimestamp}Z`);
     const time = make("time", "", dateFormat.format(timestamp));
     time.dateTime = brew.brewed_at;
     details.append(time);
     if (brew.comments) details.append(make("span", "history-note", brew.comments));
-    const summary = brew.status === "failed" ? "Failed" : brew.taster_scores
-      ? ratingSummary(brew.taster_scores)
-      : brew.score == null ? "Unscored" : `${numberFormat.format(brew.score)} / 10`;
+    if (shared) {
+      const recipe = make("details", "shared-recipe");
+      const values = make("dl", "recipe-values");
+      renderValues(values, brew.parameters);
+      recipe.append(make("summary", "", "View recipe"), values);
+      details.append(recipe);
+    }
+    if (shared && state.catalog.variants.some(({ value }) => value === brew.variant_id)) {
+      const setup = make("button", "text-button shared-action", "Get recipe for this setup");
+      setup.type = "button";
+      setup.dataset.sharedAction = "";
+      setup.disabled = !canRepeat();
+      setup.addEventListener("click", () => startSharedSetup(brew));
+      details.append(setup);
+    }
+    const summary = brew.status === "failed" ? "Failed"
+      : ratingSummary(brew) || (brew.score == null ? "Unscored" : `${numberFormat.format(brew.score)} / 10`);
     row.append(details, make("span", "history-score", summary));
     list.append(row);
   }
   history.replaceChildren(list);
+}
+
+async function refreshSharedHistory({ append = false } = {}) {
+  const user = state.user;
+  const revision = ++state.sharedRevision;
+  const page = append ? state.sharedPage + 1 : 1;
+  const more = byId("more-shared");
+  more.disabled = true;
+  notice("shared-notice", "");
+  try {
+    const data = await request(`/brews/shared?page=${page}&page_size=${SHARED_PAGE_SIZE}`);
+    if (state.user !== user || revision !== state.sharedRevision) return;
+    const brews = data.items ?? data;
+    const rows = append ? [...state.sharedBrews, ...brews] : brews;
+    state.sharedBrews = [...new Map(rows.map((brew) => [brew.id, brew])).values()];
+    state.sharedPage = page;
+    more.hidden = brews.length < SHARED_PAGE_SIZE;
+    renderHistory(state.sharedBrews, { shared: true });
+  } catch (error) {
+    if (state.user === user && revision === state.sharedRevision) notice("shared-notice", error.message, true);
+  } finally {
+    if (revision === state.sharedRevision) more.disabled = false;
+  }
+}
+
+function startSharedSetup(brew) {
+  if (!canRepeat()) return;
+  if (state.draft) beginNewPlan();
+  applyContext({
+    method_id: brew.method,
+    variant_id: brew.variant_id,
+    bean_id: brew.bean_id,
+    equipment_id: brew.equipment_id,
+    member_ids: [],
+  });
+  saveContext();
+  refreshContext();
+  requestRecipe();
 }
 
 function openAssetDialog(kind) {
@@ -907,15 +1154,22 @@ byId("setup-form").addEventListener("submit", (event) => {
   event.preventDefault();
   requestRecipe();
 });
-for (const control of [controls.variant, controls.bean, controls.equipment, controls.tasters]) {
+for (const control of [controls.variant, controls.bean, controls.equipment, controls.members]) {
   control.addEventListener("change", () => {
-    if (control === controls.variant) applyContext(currentContext());
+    if (control === controls.variant) {
+      const context = currentContext();
+      const equipmentMethod = controls.equipment.selectedOptions[0]?.dataset.method;
+      if (equipmentMethod !== context.method_id) context.equipment_id = null;
+      applyContext(context);
+    }
     saveContext();
     refreshContext();
   });
 }
 byId("add-bean").addEventListener("click", () => openAssetDialog("bean"));
 byId("add-equipment").addEventListener("click", () => openAssetDialog("equipment"));
+byId("log-past-brew").addEventListener("click", logPastBrew);
+byId("more-shared").addEventListener("click", () => refreshSharedHistory({ append: true }));
 byId("asset-form").addEventListener("submit", createAsset);
 byId("asset-cancel").addEventListener("click", () => byId("add-dialog").close());
 byId("refresh-steps").addEventListener("click", () => refreshSteps(!state.draft?.payload));
@@ -924,15 +1178,39 @@ byId("result-form").addEventListener("input", rememberResultFields);
 controls.failed.addEventListener("change", updateScoreField);
 byId("result-form").addEventListener("submit", submitResult);
 function beginNewPlan() {
+  const legacy = state.draft?.context.tasters?.length;
   state.draft = null;
   saveDraft();
   resetResult();
+  if (legacy) renderMemberOptions(currentContext());
   updateSetupControls();
 }
 
 byId("continue-brew").addEventListener("click", () => {
   beginNewPlan();
+  refreshContext();
   controls.recipe.focus();
+});
+byId("discard-draft").addEventListener("click", async () => {
+  const draft = state.draft;
+  if (!draft || draft.payload || isCompleted(draft.suggestion)) return;
+  beginNewPlan();
+  if (draft.connectionUnavailable) {
+    const user = state.user;
+    renderMemberOptions({ member_ids: [] });
+    saveContext();
+    try {
+      const connections = await request("/account/connections");
+      if (state.user === user && !state.draft) {
+        state.catalog.members = connections.members.map(({ member }) => member);
+        renderMemberOptions(currentContext());
+      }
+    } catch (error) {
+      if (state.user === user) notice("workspace-notice", error.message, true);
+    }
+    if (state.user === user && !state.draft) refreshContext();
+  }
+  (draft.manual ? byId("log-past-brew") : controls.recipe).focus();
 });
 controls.repeat.addEventListener("click", () => {
   if (!state.best || !canRepeat()) return;

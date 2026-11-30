@@ -9,12 +9,14 @@ router = APIRouter(include_in_schema=False)
 
 
 @router.get("/")
+@router.get("/account")
 def brew_bench() -> FileResponse:
     return FileResponse(
         WEB_ROOT / "index.html",
         headers={
             "Content-Security-Policy": (
-                "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+                "default-src 'self'; img-src 'self' blob:; base-uri 'none'; "
+                "frame-ancestors 'none'; form-action 'self'"
             ),
             "Cache-Control": "no-cache",
         },

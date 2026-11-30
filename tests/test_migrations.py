@@ -325,6 +325,197 @@ def test_tasting_uses_individual_scores_for_groups_and_single_tasters(
         storage.engine.dispose()
 
 
+def test_account_linked_brews_reuse_individual_scores_in_migrated_databases(
+    migrated_url: str, migration_config: Config
+) -> None:
+    command.upgrade(migration_config, "head")
+    settings = Settings(database_url=migrated_url, optuna_skip_compatibility_check=False)
+    with TestClient(create_app(settings)) as client:
+
+        def register(name: str) -> tuple[str, dict[str, str]]:
+            credentials = {"email": f"{name}@example.com", "password": "test-password"}
+            account = client.post("/api/v1/auth/register", json=credentials)
+            assert account.status_code == 201, account.text
+            login = client.post("/api/v1/auth/login", json=credentials)
+            assert login.status_code == 200, login.text
+            return account.json()["id"], {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+        owner_id, owner = register("host")
+        guest_id, guest = register("guest")
+        outsider_id, outsider = register("outsider")
+        invited = client.post(
+            "/api/v1/account/invitations", headers=owner, json={"email": "guest@example.com"}
+        )
+        assert invited.status_code == 204, invited.text
+        invitation = client.get("/api/v1/account/connections", headers=guest)
+        assert invitation.status_code == 200, invitation.text
+        (incoming,) = invitation.json()["incoming"]
+        assert incoming["member"]["id"] == owner_id
+        accepted = client.post(
+            f"/api/v1/account/connections/{incoming['id']}/accept", headers=guest
+        )
+        assert accepted.status_code == 204, accepted.text
+
+        bean = client.post("/api/v1/beans", json={"name": "Shared coffee"}, headers=owner)
+        assert bean.status_code == 200, bean.text
+        equipment = client.post("/api/v1/equipment", json={"method": "aeropress"}, headers=owner)
+        assert equipment.status_code == 200, equipment.text
+        context = {
+            "method_id": "aeropress",
+            "variant_id": "aeropress_standard",
+            "bean_id": bean.json()["id"],
+            "equipment_id": equipment.json()["id"],
+        }
+        suggest_url = "/api/v1/optimisation/suggest"
+        unavailable = client.post(
+            suggest_url, headers=owner, json={**context, "member_ids": [owner_id, outsider_id]}
+        )
+        assert unavailable.status_code == 404, unavailable.text
+        assert unavailable.json()["code"] == "member_not_connected"
+
+        initial = client.post(
+            suggest_url, headers=owner, json={**context, "member_ids": [owner_id, guest_id]}
+        )
+        assert initial.status_code == 200, initial.text
+        group = initial.json()
+        assert set(group["member_ids"]) == {owner_id, guest_id}
+        guided_scores = {owner_id: 9, guest_id: 4}
+        guided = {
+            "parameters": group["suggested_params"],
+            "profile_version": group["profile_version"],
+            "brewed_at": "2026-02-20T10:00:00Z",
+            "comments": "Private host notes",
+            "member_scores": guided_scores,
+        }
+        submit_url = f"/api/v1/optimisation/suggestions/{group['id']}/submit"
+        incomplete = client.post(
+            submit_url, json={**guided, "member_scores": {owner_id: 9}}, headers=owner
+        )
+        assert incomplete.status_code == 422, incomplete.text
+        submitted = client.post(submit_url, json=guided, headers=owner)
+        assert submitted.status_code == 200, submitted.text
+        feedback = submitted.json()
+        assert feedback["feedback_status"] == "scored"
+        replay = client.post(
+            submit_url,
+            headers=owner,
+            json={**guided, "member_scores": {guest_id: 4, owner_id: 9}},
+        )
+        assert replay.status_code == 200, replay.text
+        assert replay.json() == feedback
+        guided_id = feedback["brew_id"]
+
+        older_params = group["suggested_params"].copy()
+        older_params["water_g"] = 245 if older_params["water_g"] != 245 else 250
+        historical_at = "2024-06-01T09:30:00Z"
+        manual_scores = {owner_id: 2.25, guest_id: 9.25}
+        manual = {
+            "method": context["method_id"],
+            "variant_id": context["variant_id"],
+            "bean_id": context["bean_id"],
+            "equipment_id": context["equipment_id"],
+            "profile_version": group["profile_version"],
+            "parameters": older_params,
+            "brewed_at": historical_at,
+        }
+        journal_headers = {**owner, "Idempotency-Key": str(uuid4())}
+        historical_brew = {**manual, "member_scores": manual_scores}
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            saved, concurrent_replay = executor.map(
+                lambda _: client.post(
+                    "/api/v1/brews", headers=journal_headers, json=historical_brew
+                ),
+                range(2),
+            )
+        assert saved.status_code == 201, saved.text
+        assert concurrent_replay.status_code == 201, concurrent_replay.text
+        assert concurrent_replay.json() == saved.json()
+        brewed_at = datetime.fromisoformat(saved.json()["brewed_at"].replace("Z", "+00:00"))
+        assert brewed_at.replace(tzinfo=timezone.utc) == datetime.fromisoformat(
+            historical_at.replace("Z", "+00:00")
+        )
+        manual_id = saved.json()["id"]
+        same = client.post("/api/v1/brews", headers=journal_headers, json=historical_brew)
+        assert same.status_code == 201 and same.json()["id"] == manual_id
+        conflict = client.post(
+            "/api/v1/brews",
+            headers=journal_headers,
+            json={**historical_brew, "member_scores": {owner_id: 2.25, guest_id: 8}},
+        )
+        assert conflict.status_code == 409
+        private = client.post("/api/v1/brews", headers=owner, json={**manual, "score": 10})
+        assert private.status_code == 201, private.text
+        private_id = private.json()["id"]
+
+        for brew_id, scores in [(guided_id, guided_scores), (manual_id, manual_scores)]:
+            brew_url = f"/api/v1/brews/{brew_id}"
+            host_view = client.get(brew_url, headers=owner)
+            guest_view = client.get(brew_url, headers=guest)
+            assert host_view.status_code == guest_view.status_code == 200, guest_view.text
+            assert host_view.json()["member_scores"] == scores
+            assert guest_view.json()["member_scores"] == {guest_id: scores[guest_id]}
+            assert guest_view.json()["score"] == scores[guest_id]
+            assert guest_view.json()["comments"] is None
+            assert client.get(brew_url, headers=outsider).status_code == 404
+        assert client.get(f"/api/v1/brews/{guided_id}", headers=owner).json()["comments"] == (
+            "Private host notes"
+        )
+        assert client.get(f"/api/v1/brews/{private_id}", headers=guest).status_code == 404
+
+        for url in ["/api/v1/brews", "/api/v1/brews/shared"]:
+            history = client.get(url, headers=guest)
+            assert history.status_code == 200, history.text
+            assert [brew["id"] for brew in history.json()] == [guided_id, manual_id]
+            assert all(set(brew["member_scores"]) == {guest_id} for brew in history.json())
+            outside = client.get(url, headers=outsider)
+            assert outside.status_code == 200, outside.text
+            assert outside.json() == []
+
+        best = client.get("/api/v1/analytics/best-recipe", headers=guest, params=context)
+        assert best.status_code == 200, best.text
+        assert best.json()["brew"]["id"] == manual_id
+        assert best.json()["brew"]["score"] == manual_scores[guest_id]
+
+        renamed = client.patch("/api/v1/account", headers=guest, json={"name": "Renamed guest"})
+        assert renamed.status_code == 200, renamed.text
+        more = client.post(
+            suggest_url, headers=owner, json={**context, "member_ids": [guest_id, owner_id]}
+        )
+        assert more.status_code == 200, more.text
+        assert more.json()["study_key"] == group["study_key"]
+        personal = client.post(suggest_url, headers=guest, json=context)
+        assert personal.status_code == 200, personal.text
+        assert personal.json()["study_key"] != group["study_key"]
+
+    storage = optuna.storages.RDBStorage(migrated_url)
+    try:
+        group_study = optuna.load_study(study_name=group["study_key"], storage=storage)
+        outcomes = group_study.get_trials(
+            deepcopy=False, states=(optuna.trial.TrialState.COMPLETE,)
+        )
+        assert len(outcomes) == 2
+        by_number = {trial.number: trial for trial in outcomes}
+        original = by_number[feedback["credited_trial_number"]]
+        manual_trial = next(trial for trial in outcomes if trial.number != original.number)
+        assert original.params == group["suggested_params"]
+        assert original.values == [guided_scores[member_id] for member_id in group["member_ids"]]
+        assert manual_trial.params == older_params
+        assert manual_trial.values == [
+            manual_scores[member_id] for member_id in group["member_ids"]
+        ]
+
+        personal_study = optuna.load_study(study_name=personal.json()["study_key"], storage=storage)
+        observed = {
+            trial.value: trial.params
+            for trial in personal_study.get_trials(
+                deepcopy=False, states=(optuna.trial.TrialState.COMPLETE,)
+            )
+        }
+        assert observed == {4: group["suggested_params"], 9.25: older_params}
+    finally:
+        storage.engine.dispose()
+
+
 @pytest.mark.parametrize("start_revision", ["0002_method_profiles", "0003_study_contexts"])
 def test_upgrade_preserves_legacy_brews_and_trials(
     migrated_url: str, migration_config: Config, start_revision: str

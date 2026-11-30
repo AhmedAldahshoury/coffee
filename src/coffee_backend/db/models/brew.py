@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import JSON, DateTime, Enum, Float, ForeignKey, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -7,6 +8,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from coffee_backend.db.base import Base
 from coffee_backend.db.models.common import TimestampMixin, UUIDMixin
 from coffee_backend.db.models.enums import BrewMethod, BrewStatus
+
+if TYPE_CHECKING:
+    from coffee_backend.db.models.brew_participation import BrewParticipation
 
 
 class Brew(Base, UUIDMixin, TimestampMixin):
@@ -34,8 +38,12 @@ class Brew(Base, UUIDMixin, TimestampMixin):
     comments: Mapped[str | None] = mapped_column(Text, nullable=True)
     tags: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     import_hash: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    entry_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     user = relationship("User", back_populates="brews")
     bean = relationship("Bean", back_populates="brews")
     recipe = relationship("Recipe", back_populates="brews")
     equipment = relationship("Equipment", back_populates="brews")
+    participations: Mapped[list["BrewParticipation"]] = relationship(
+        back_populates="brew", cascade="all, delete-orphan"
+    )

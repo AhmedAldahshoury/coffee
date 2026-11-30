@@ -68,6 +68,7 @@ def create_study(
         equipment_id=study_context.equipment_id,
         profile_version=study_context.profile_version,
         tasters=study_context.tasters or [],
+        member_ids=study_context.member_ids or [],
     )
 
 

@@ -21,7 +21,9 @@ from coffee_backend.db.base import Base
 for module in (
     "coffee_backend.db.models.bean",
     "coffee_backend.db.models.brew",
+    "coffee_backend.db.models.brew_participation",
     "coffee_backend.db.models.equipment",
+    "coffee_backend.db.models.member_connection",
     "coffee_backend.db.models.method_profile",
     "coffee_backend.db.models.optuna_study",
     "coffee_backend.db.models.recipe",

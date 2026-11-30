@@ -94,6 +94,38 @@ def test_baseline_locks_repeat_and_sampler_history(
     assert all(item.params == BASELINE for item in completed)
 
 
+def test_solo_suggestions_use_own_scored_canonical_brews_once(
+    client: TestClient, test_settings: Settings
+) -> None:
+    auth = login(client, "journal@example.com")
+    other = login(client, "other-journal@example.com")
+    bean = client.post("/api/v1/beans", json={"name": "Another coffee"}, headers=auth).json()
+    params = BASELINE | {"water_g": 245}
+    manual = {
+        "method": CONTEXT["method_id"],
+        "variant_id": CONTEXT["variant_id"],
+        "brewed_at": "2025-12-10T09:00:00Z",
+        "profile_version": 1,
+        "parameters": params,
+        "score": 7.25,
+    }
+    matching = client.post("/api/v1/brews", json=manual, headers=auth)
+    other_bean = client.post("/api/v1/brews", json=manual | {"bean_id": bean["id"]}, headers=auth)
+    another_owner = client.post("/api/v1/brews", json=manual, headers=other)
+    assert matching.status_code == other_bean.status_code == another_owner.status_code == 201
+
+    proposal = suggest(client, auth)
+    suggest(client, auth)
+    warm = client.post("/api/v1/optimisation/warm_start", json=CONTEXT, headers=auth)
+    assert warm.status_code == 200
+    assert warm.json()["added"] == 0
+    study = optuna.load_study(study_name=proposal["study_key"], storage=test_settings.database_url)
+    (completed,) = study.get_trials(states=(optuna.trial.TrialState.COMPLETE,))
+    assert completed.params == params
+    assert completed.value == 7.25
+    assert completed.user_attrs["coffee_brew_id"] == matching.json()["id"]
+
+
 def test_profile_change_separates_studies_and_repeat_can_pin_old_version(
     client: TestClient, test_settings: Settings
 ) -> None:

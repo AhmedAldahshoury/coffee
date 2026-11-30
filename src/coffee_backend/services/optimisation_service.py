@@ -12,9 +12,10 @@ import optuna
 from optuna.exceptions import StorageInternalError
 from optuna.importance import PedAnovaImportanceEvaluator, get_param_importances
 from optuna.trial import TrialState, create_trial
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.sql import Select
 
 from coffee_backend.core.config import Settings, get_settings
 from coffee_backend.core.exceptions import (
@@ -25,6 +26,7 @@ from coffee_backend.core.exceptions import (
 )
 from coffee_backend.db.models.bean import Bean
 from coffee_backend.db.models.brew import Brew
+from coffee_backend.db.models.brew_participation import BrewParticipation
 from coffee_backend.db.models.enums import BrewStatus
 from coffee_backend.db.models.equipment import Equipment
 from coffee_backend.db.models.method_profile import MethodProfile
@@ -44,10 +46,15 @@ from coffee_backend.services.optimisation_feedback import (
     OBSERVATION_BREW_ATTR,
     brew_already_observed,
     feedback_fingerprint,
+    observed_brew_keys,
     reconcile_feedback,
 )
-from coffee_backend.services.ownership import require_owned_reference
 from coffee_backend.services.profile_parameters import validate_profile_parameters
+from coffee_backend.services.shared_brews import (
+    require_brew_reference,
+    require_connected_members,
+    visible_brew,
+)
 from coffee_backend.services.study_lock import lock_study
 
 
@@ -60,6 +67,7 @@ class CanonicalStudyContext:
     equipment_id: UUID | None
     profile_version: int
     tasters: tuple[str, ...] = ()
+    member_ids: tuple[UUID, ...] = ()
 
 
 class OptimisationService:
@@ -150,8 +158,15 @@ class OptimisationService:
         method_id = req.method_id.strip().lower()
         variant_id = self._resolve_variant_id(method_id, req.variant_id)
         profile = self._get_method_profile(method_id, variant_id, req.profile_version)
-        require_owned_reference(self.db, Bean, user_id, req.bean_id)
-        require_owned_reference(self.db, Equipment, user_id, req.equipment_id)
+        if req.member_ids and req.tasters:
+            raise ValidationError(
+                "Choose connected members or named guest tasters", code="mixed_taster_roster"
+            )
+        if len(set(req.member_ids)) != len(req.member_ids):
+            raise ValidationError("Each member must be distinct", code="duplicate_member_ids")
+        require_connected_members(self.db, user_id, req.member_ids)
+        require_brew_reference(self.db, Bean, user_id, req.bean_id)
+        require_brew_reference(self.db, Equipment, user_id, req.equipment_id)
         return CanonicalStudyContext(
             user_id=user_id,
             method_id=method_id,
@@ -160,6 +175,7 @@ class OptimisationService:
             equipment_id=req.equipment_id,
             profile_version=profile.schema_version,
             tasters=tuple(sorted(req.tasters, key=taster_key)),
+            member_ids=tuple(sorted(req.member_ids)),
         )
 
     def build_study_key(self, context: CanonicalStudyContext) -> str:
@@ -173,6 +189,10 @@ class OptimisationService:
             names = json.dumps([taster_key(name) for name in context.tasters])
             roster_key = hashlib.sha256(names.encode()).hexdigest()[:32]
             key += f"|t:{roster_key}"
+        if context.member_ids:
+            roster = json.dumps([str(member_id) for member_id in context.member_ids])
+            roster_key = hashlib.sha256(roster.encode()).hexdigest()[:32]
+            key += f"|a:{roster_key}"
         return key
 
     def _sampler(self) -> optuna.samplers.TPESampler:
@@ -199,6 +219,7 @@ class OptimisationService:
                     study_key=study_key,
                     profile_version=context.profile_version,
                     tasters=list(context.tasters) or None,
+                    member_ids=[str(member_id) for member_id in context.member_ids] or None,
                 )
                 self.db.add(study_context)
                 self.db.commit()
@@ -207,12 +228,13 @@ class OptimisationService:
             study = optuna.create_study(
                 study_name=study_key,
                 storage=storage,
-                directions=["maximize"] * max(1, len(context.tasters)),
+                directions=["maximize"] * max(1, len(context.tasters or context.member_ids)),
                 load_if_exists=True,
                 sampler=self._sampler(),
             )
-            if study_context.tasters and study.metric_names is None:
-                study.set_metric_names(study_context.tasters)
+            metrics = study_context.tasters or study_context.member_ids
+            if metrics and study.metric_names is None:
+                study.set_metric_names(metrics)
         self.logger.info("optimisation.study.ensured", extra={"study_key": study_key})
         return study_context
 
@@ -253,6 +275,54 @@ class OptimisationService:
                 )
         return distributions
 
+    def _history_query(self, context: CanonicalStudyContext) -> Select[tuple[Brew]]:
+        query = (
+            select(Brew)
+            .options(selectinload(Brew.participations))
+            .where(
+                Brew.method == context.method_id,
+                Brew.variant_id == context.variant_id,
+                Brew.bean_id == context.bean_id,
+                Brew.equipment_id == context.equipment_id,
+                Brew.status == BrewStatus.OK,
+            )
+        )
+        if context.tasters:
+            return query.where(Brew.user_id == context.user_id, Brew.taster_scores.is_not(None))
+        if context.member_ids:
+            return query.where(
+                visible_brew(context.user_id),
+                or_(
+                    Brew.participations.any(BrewParticipation.user_id.in_(context.member_ids)),
+                    and_(Brew.user_id.in_(context.member_ids), Brew.score.is_not(None)),
+                ),
+            )
+
+        own_participation_score = Brew.participations.any(
+            and_(
+                BrewParticipation.user_id == context.user_id,
+                BrewParticipation.score.is_not(None),
+            )
+        )
+        return query.where(
+            or_(
+                own_participation_score,
+                and_(Brew.user_id == context.user_id, Brew.score.is_not(None)),
+            )
+        )
+
+    def _history_values(self, brew: Brew, context: CanonicalStudyContext) -> list[float] | None:
+        if context.tasters:
+            values = tasting_values(brew.taster_scores, context.tasters)
+            return None if values is None else [self._validate_score(value) for value in values]
+
+        scores = {row.user_id: row.score for row in brew.participations}
+        scores.setdefault(brew.user_id, brew.score)
+        values = [scores.get(member_id) for member_id in context.member_ids or (context.user_id,)]
+        if any(value is None for value in values):
+            return None
+        return [self._validate_score(value) for value in values]
+
     def warm_start(self, user_id: UUID, req: WarmStartRequest) -> WarmStartResponse:
         context = self.canonicalise_context(user_id, req)
         study_context = self._ensure_study_context(context)
@@ -262,18 +332,8 @@ class OptimisationService:
         )
         distributions = self._distributions_for_profile(profile)
         self.db.rollback()
-
         query = (
-            select(Brew)
-            .where(
-                Brew.user_id == user_id,
-                Brew.method == context.method_id,
-                Brew.variant_id == context.variant_id,
-                Brew.bean_id == context.bean_id,
-                Brew.equipment_id == context.equipment_id,
-                Brew.status == BrewStatus.OK,
-                (Brew.taster_scores.is_not(None) if context.tasters else Brew.score.is_not(None)),
-            )
+            self._history_query(context)
             .order_by(Brew.brewed_at.desc(), Brew.id)
             .limit(req.limit or 100)
         )
@@ -282,9 +342,10 @@ class OptimisationService:
         with lock_study(self.db, study_key):
             study = optuna.load_study(study_name=study_key, storage=self.storage)
             trials = study.get_trials(deepcopy=False)
+            observed = observed_brew_keys(self.db, context_id, trials)
             brews = list(self.db.scalars(query))
             for brew in brews:
-                if brew_already_observed(self.db, context_id, brew.id, trials):
+                if str(brew.id) in observed:
                     skipped.append(WarmStartSkip(brew_id=brew.id, reason="already_observed"))
                     continue
                 if brew.profile_version != context.profile_version:
@@ -292,15 +353,13 @@ class OptimisationService:
                     continue
                 try:
                     params = validate_profile_parameters(profile, brew.parameters)
-                    if context.tasters:
-                        values = tasting_values(brew.taster_scores, context.tasters)
-                        if values is None:
-                            skipped.append(
-                                WarmStartSkip(brew_id=brew.id, reason="missing_taster_scores")
-                            )
-                            continue
-                    else:
-                        values = [self._validate_score(brew.score)]
+                    values = self._history_values(brew, context)
+                    if values is None:
+                        reason = (
+                            "missing_taster_scores" if context.tasters else "missing_member_scores"
+                        )
+                        skipped.append(WarmStartSkip(brew_id=brew.id, reason=reason))
+                        continue
                 except ValidationError as exc:
                     skipped.append(WarmStartSkip(brew_id=brew.id, reason=exc.code))
                     continue
@@ -357,7 +416,7 @@ class OptimisationService:
             if trial.number not in recorded:
                 study.tell(trial.number, state=TrialState.FAIL, skip_if_finished=True)
 
-    def _seed_tasting_history(
+    def _seed_history(
         self,
         context: CanonicalStudyContext,
         context_id: UUID,
@@ -365,31 +424,23 @@ class OptimisationService:
         profile: MethodProfile,
         distributions: dict[str, optuna.distributions.BaseDistribution],
     ) -> None:
-        seeded = {
-            trial.user_attrs.get(OBSERVATION_BREW_ATTR)
-            for trial in study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
-        }
-        linked_brews = select(Suggestion.brew_id).where(
-            Suggestion.study_context_id == context_id, Suggestion.brew_id.is_not(None)
-        )
+        trials = study.get_trials(deepcopy=False, states=(TrialState.COMPLETE,))
+        observed = observed_brew_keys(self.db, context_id, trials)
         matching = self.db.scalars(
-            select(Brew).where(
-                Brew.user_id == context.user_id,
-                Brew.method == context.method_id,
-                Brew.variant_id == context.variant_id,
-                Brew.bean_id == context.bean_id,
-                Brew.equipment_id == context.equipment_id,
-                Brew.profile_version == context.profile_version,
-                Brew.status == BrewStatus.OK,
-                Brew.taster_scores.is_not(None),
-                Brew.id.not_in(linked_brews),
-            )
+            self._history_query(context)
+            .where(Brew.profile_version == context.profile_version)
+            .order_by(Brew.brewed_at, Brew.id)
         )
         for brew in matching:
-            values = tasting_values(brew.taster_scores, context.tasters)
-            if values is None or str(brew.id) in seeded:
+            if str(brew.id) in observed:
                 continue
-            params = validate_profile_parameters(profile, brew.parameters)
+            try:
+                values = self._history_values(brew, context)
+                params = validate_profile_parameters(profile, brew.parameters)
+            except ValidationError:
+                continue
+            if values is None:
+                continue
             study.add_trial(
                 create_trial(
                     params=params,
@@ -410,7 +461,7 @@ class OptimisationService:
         repeat = None
         if request.repeat_brew_id is not None:
             repeat = self.db.scalar(
-                select(Brew).where(Brew.id == request.repeat_brew_id, Brew.user_id == user_id)
+                select(Brew).where(Brew.id == request.repeat_brew_id, visible_brew(user_id))
             )
             if repeat is None:
                 raise NotFoundError("Brew not found", code="brew_not_found")
@@ -455,8 +506,7 @@ class OptimisationService:
             sampler = self._sampler()
             study = optuna.load_study(study_name=study_key, storage=self.storage, sampler=sampler)
             self._fail_unrecorded_trials(study)
-            if context.tasters:
-                self._seed_tasting_history(context, context_id, study, profile, distributions)
+            self._seed_history(context, context_id, study, profile, distributions)
             if baseline and repeat is None and not self._has_recipe_history(study):
                 fixed_params = baseline | fixed_params
             if fixed_params:
@@ -541,6 +591,7 @@ class OptimisationService:
             parameters = validate_profile_parameters(profile, payload.parameters)
             brewed_at = payload.brewed_at.astimezone(timezone.utc)
             taster_scores = self._submission_scores(suggestion.tasters, payload)
+            member_scores = self._submission_members(suggestion.member_ids, payload)
             fingerprint = feedback_fingerprint(
                 "submit",
                 {
@@ -556,6 +607,15 @@ class OptimisationService:
                     "comments": payload.comments,
                     "profile_version": profile.schema_version,
                     **({"taster_scores": taster_scores} if taster_scores is not None else {}),
+                    **(
+                        {
+                            "member_scores": {
+                                str(member): score for member, score in member_scores.items()
+                            }
+                        }
+                        if member_scores is not None
+                        else {}
+                    ),
                 },
             )
             if suggestion.feedback_fingerprint is not None:
@@ -565,6 +625,7 @@ class OptimisationService:
                     "Suggestion was already applied",
                     code="suggestion_already_applied",
                 )
+            require_connected_members(self.db, user_id, suggestion.member_ids)
 
             brew = Brew(
                 id=uuid4(),
@@ -578,6 +639,10 @@ class OptimisationService:
                 brewed_at=brewed_at,
                 comments=payload.comments,
                 taster_scores=taster_scores,
+                participations=[
+                    BrewParticipation(user_id=member_id, score=score)
+                    for member_id, score in (member_scores or {}).items()
+                ],
             )
             return self._record_feedback(
                 suggestion, brew, payload.score, payload.failed, fingerprint
@@ -610,6 +675,29 @@ class OptimisationService:
             )
         return {name: by_taster[taster_key(name)] for name in tasters}
 
+    @staticmethod
+    def _submission_members(
+        member_ids: list[UUID], payload: SubmitSuggestionRequest
+    ) -> dict[UUID, float | None] | None:
+        if not member_ids:
+            if payload.member_scores:
+                raise ValidationError(
+                    "Choose the members before requesting a recipe", code="unexpected_members"
+                )
+            return None
+        if payload.score is not None or (payload.failed and payload.member_scores):
+            raise ValidationError(
+                "Submit individual scores for a tasted brew, or mark the brew failed",
+                code="invalid_member_scores",
+            )
+        if payload.failed:
+            return dict.fromkeys(member_ids)
+        if payload.member_scores.keys() != set(member_ids):
+            raise ValidationError(
+                "Enter one score for every member on this suggestion", code="invalid_member_scores"
+            )
+        return {member_id: payload.member_scores[member_id] for member_id in member_ids}
+
     def apply(
         self, user_id: UUID, suggestion_id: UUID, brew_id: UUID, score: float | None, failed: bool
     ) -> Suggestion:
@@ -623,7 +711,12 @@ class OptimisationService:
             brew = self.db.scalar(select(Brew).where(Brew.id == brew_id, Brew.user_id == user_id))
             if brew is None:
                 raise NotFoundError("Brew not found", code="brew_not_found")
-            if suggestion.tasters or brew.taster_scores:
+            if (
+                suggestion.tasters
+                or suggestion.member_ids
+                or brew.taster_scores
+                or brew.participations
+            ):
                 raise ValidationError(
                     "Send individual ratings to the suggestion's submit endpoint",
                     code="individual_feedback_required",
@@ -673,6 +766,11 @@ class OptimisationService:
         values = None
         if suggestion.tasters:
             values = tasting_values(brew.taster_scores, suggestion.tasters)
+        elif suggestion.member_ids:
+            scores = {row.user_id: row.score for row in brew.participations}
+            member_values = [scores.get(member_id) for member_id in suggestion.member_ids]
+            if all(value is not None for value in member_values):
+                values = [value for value in member_values if value is not None]
         else:
             objective = self._validate_score(
                 self.settings.failed_brew_score

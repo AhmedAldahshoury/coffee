@@ -23,6 +23,7 @@ class StudyContext(Base, UUIDMixin, TimestampMixin):
     study_key: Mapped[str] = mapped_column(String(255), index=True)
     profile_version: Mapped[int] = mapped_column(default=1, server_default="1")
     tasters: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
+    member_ids: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
 
     user = relationship("User", back_populates="study_contexts")
     suggestions = relationship("Suggestion", back_populates="study_context")
@@ -75,3 +76,7 @@ class Suggestion(Base, UUIDMixin, TimestampMixin):
     @property
     def tasters(self) -> list[str]:
         return self.study_context.tasters or []
+
+    @property
+    def member_ids(self) -> list[uuid.UUID]:
+        return [uuid.UUID(value) for value in self.study_context.member_ids or []]

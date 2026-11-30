@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy.exc import IntegrityError
 
 from coffee_backend.api.routers import (
+    account,
     analytics,
     auth,
     beans,
@@ -117,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health.router)
     app.include_router(auth.router, prefix="/api/v1")
+    app.include_router(account.router, prefix="/api/v1")
     app.include_router(users.router, prefix="/api/v1")
     app.include_router(beans.router, prefix="/api/v1")
     app.include_router(equipment.router, prefix="/api/v1")

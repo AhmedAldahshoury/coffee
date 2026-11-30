@@ -1,12 +1,12 @@
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from uuid import UUID
 
 from optuna import Study
 from optuna.distributions import BaseDistribution
 from optuna.trial import FrozenTrial, TrialState, create_trial
-from sqlalchemy import and_, or_, select
+from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.orm import Session
 
 from coffee_backend.db.models.optuna_study import Suggestion
@@ -20,38 +20,43 @@ def feedback_fingerprint(source: str, payload: dict[str, object]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def brew_already_observed(
-    db: Session,
-    study_context_id: UUID,
-    brew_id: UUID,
-    trials: Iterable[FrozenTrial],
-) -> bool:
+def _claimed_brews(study_context_id: UUID) -> Select[tuple[UUID | None]]:
     # The application row also reserves an observation whose Optuna write is pending.
-    existing = db.scalar(
-        select(Suggestion.id)
-        .where(
-            Suggestion.study_context_id == study_context_id,
-            Suggestion.brew_id == brew_id,
-            or_(
-                Suggestion.feedback_status.in_(("pending", "scored")),
-                and_(Suggestion.feedback_status.is_(None), Suggestion.status == "applied"),
-            ),
-        )
-        .limit(1)
+    return select(Suggestion.brew_id).where(
+        Suggestion.study_context_id == study_context_id,
+        Suggestion.brew_id.is_not(None),
+        or_(
+            Suggestion.feedback_status.in_(("pending", "scored")),
+            and_(Suggestion.feedback_status.is_(None), Suggestion.status == "applied"),
+        ),
     )
-    if existing is not None:
-        return True
 
-    brew_key = str(brew_id)
-    return any(
-        trial.state == TrialState.COMPLETE
-        and (
-            trial.user_attrs.get(OBSERVATION_BREW_ATTR) == brew_key
-            or trial.user_attrs.get("warm_start_brew_id") == brew_key
-            or trial.user_attrs.get("warm_start_key") == f"brew:{brew_key}"
-        )
-        for trial in trials
-    )
+
+def _credited_brew_keys(trials: Iterable[FrozenTrial]) -> Iterator[str]:
+    for trial in trials:
+        if trial.state != TrialState.COMPLETE:
+            continue
+        for attr in (OBSERVATION_BREW_ATTR, "warm_start_brew_id"):
+            brew_key = trial.user_attrs.get(attr)
+            if isinstance(brew_key, str):
+                yield brew_key
+        legacy_key = trial.user_attrs.get("warm_start_key")
+        if isinstance(legacy_key, str) and legacy_key.startswith("brew:"):
+            yield legacy_key.removeprefix("brew:")
+
+
+def observed_brew_keys(
+    db: Session, study_context_id: UUID, trials: Iterable[FrozenTrial]
+) -> set[str]:
+    claimed = {str(brew_id) for brew_id in db.scalars(_claimed_brews(study_context_id))}
+    return claimed.union(_credited_brew_keys(trials))
+
+
+def brew_already_observed(
+    db: Session, study_context_id: UUID, brew_id: UUID, trials: Iterable[FrozenTrial]
+) -> bool:
+    claim = _claimed_brews(study_context_id).where(Suggestion.brew_id == brew_id).limit(1)
+    return db.scalar(claim) is not None or str(brew_id) in _credited_brew_keys(trials)
 
 
 def reconcile_feedback(
