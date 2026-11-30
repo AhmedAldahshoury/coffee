@@ -37,10 +37,18 @@ docker compose exec api coffee user make-admin admin@example.com
 coffee user make-admin admin@example.com
 ```
 
-Reload the page to open **Admin**. Under **Users**, create a one-time invitation link,
-share it with the invitee, or change an account's role and access. Deactivation ends
-the user's sessions and keeps their historical scores. To require an invitation
-link for new accounts, set `ALLOW_PUBLIC_REGISTRATION=false` in `.env`. Then
+Reload the page to open **Admin**. Under **Users**, create an account with a temporary
+password or share a one-time invitation link. Copy a temporary password when it appears.
+The user has 24 hours to sign in and choose their own password before accessing brews.
+Use **Reset password** on another user's account to end their sessions and issue a fresh
+temporary password.
+
+Signed-in users can open **Account → Change password** and enter their current password
+to change it. This signs out their other sessions.
+
+Admins can change roles and deactivate accounts. Deactivation ends the user's sessions
+and keeps their historical scores. To have administrators manage new accounts, set
+`ALLOW_PUBLIC_REGISTRATION=false` in `.env`. Then
 recreate the API container with `docker compose up -d --force-recreate api` or restart
 the direct Python process.
 

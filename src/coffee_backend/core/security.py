@@ -8,6 +8,8 @@ from jose import JWTError, jwt
 
 from coffee_backend.core.config import Settings, get_settings
 
+PASSWORD_SETUP_PURPOSE = "password-setup"
+
 
 @lru_cache(maxsize=16)
 def _password_hasher(time_cost: int, memory_cost: int, parallelism: int) -> PasswordHasher:
@@ -49,12 +51,40 @@ def decode_access_token(token: str, settings: Settings | None = None) -> UUID:
 
 
 def decode_access_session(token: str, settings: Settings | None = None) -> tuple[UUID, int]:
+    return _decode_session(token, settings)
+
+
+def create_password_setup_token(
+    user_id: UUID, settings: Settings, *, session_version: int, deadline: datetime
+) -> str:
+    expires = min(deadline, datetime.now(timezone.utc) + timedelta(minutes=15))
+    claims = {
+        "sub": str(user_id),
+        "exp": expires,
+        "sv": session_version,
+        "purpose": PASSWORD_SETUP_PURPOSE,
+    }
+    return jwt.encode(claims, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def decode_password_setup_session(token: str, settings: Settings | None = None) -> tuple[UUID, int]:
+    return _decode_session(token, settings, purpose=PASSWORD_SETUP_PURPOSE)
+
+
+def _decode_session(
+    token: str, settings: Settings | None, *, purpose: str | None = None
+) -> tuple[UUID, int]:
     settings = settings or get_settings()
     try:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
         sub = payload.get("sub")
         version = payload.get("sv", 0)
-        if not isinstance(sub, str) or type(version) is not int or version < 0:
+        if (
+            payload.get("purpose") != purpose
+            or not isinstance(sub, str)
+            or type(version) is not int
+            or version < 0
+        ):
             raise ValueError("Invalid token payload")
         return UUID(sub), version
     except (JWTError, ValueError) as exc:

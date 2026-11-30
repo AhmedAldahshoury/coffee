@@ -76,6 +76,15 @@ export function setupAdminPage({ request, byId, make, notice, variantName, param
       const toggle = actionButton(user.is_active ? "Deactivate" : "Reactivate",
         () => updateAccess({ is_active: !user.is_active }));
       buttons.append(role, save, toggle);
+      if (user.id !== viewer.id) {
+        buttons.append(actionButton("Reset password", async () => {
+          if (!window.confirm(`Reset the password for ${user.email}? This signs them out on all devices.`)) return;
+          const revision = loadRevision;
+          hideTemporaryPassword();
+          const issued = await request(`/admin/users/${user.id}/reset-password`, { method: "POST" });
+          if (revision === loadRevision) showTemporaryPassword(issued);
+        }));
+      }
       const row = make("li");
       row.append(make("span", "", accountLabel(user)), buttons);
       return row;
@@ -125,17 +134,57 @@ export function setupAdminPage({ request, byId, make, notice, variantName, param
     });
   });
 
-  byId("admin-copy-invite").addEventListener("click", async () => {
-    const input = byId("admin-invite-link");
+  async function copyValue(input, label) {
     try {
       await navigator.clipboard.writeText(input.value);
-      notice("admin-users-notice", "Invitation link copied.");
+      notice("admin-users-notice", `${label} copied.`);
     } catch {
       input.focus();
       input.select();
-      notice("admin-users-notice", "Copy the selected invitation link.");
+      notice("admin-users-notice", `Copy the selected ${label.toLowerCase()}.`);
     }
+  }
+
+  byId("admin-copy-invite").addEventListener("click", () => {
+    copyValue(byId("admin-invite-link"), "Invitation link");
   });
+
+  function hideTemporaryPassword() {
+    byId("admin-password-result").hidden = true;
+    byId("admin-temporary-password").value = "";
+    byId("admin-password-label").textContent = "Temporary password";
+  }
+
+  function showTemporaryPassword(issued) {
+    byId("admin-password-label").textContent = `Temporary password for ${issued.email}`;
+    const input = byId("admin-temporary-password");
+    input.value = issued.temporary_password;
+    byId("admin-password-result").hidden = false;
+    input.focus();
+    input.select();
+  }
+
+  byId("admin-create-user-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const json = {
+      email: byId("admin-create-email").value.trim(),
+      name: byId("admin-create-name").value.trim() || null,
+    };
+    const revision = loadRevision;
+    hideTemporaryPassword();
+    run(event.submitter, "admin-users-notice", async () => {
+      const issued = await request("/admin/users", { json });
+      if (revision !== loadRevision) return;
+      event.target.reset();
+      showTemporaryPassword(issued);
+      await Promise.all([loadUsers(), loadInvitations()]);
+    });
+  });
+
+  byId("admin-copy-password").addEventListener("click", () => {
+    copyValue(byId("admin-temporary-password"), "Temporary password");
+  });
+  byId("admin-hide-password").addEventListener("click", hideTemporaryPassword);
 
   function invalidateRanges() {
     rangesPreview = null;
@@ -388,6 +437,8 @@ export function setupAdminPage({ request, byId, make, notice, variantName, param
       optionRevision += 1;
       byId("admin-controls").hidden = true;
       byId("admin-invite-form").reset();
+      byId("admin-create-user-form").reset();
+      hideTemporaryPassword();
       byId("admin-invite-result").hidden = true;
       byId("admin-invite-link").value = "";
       byId("admin-import-form").reset();

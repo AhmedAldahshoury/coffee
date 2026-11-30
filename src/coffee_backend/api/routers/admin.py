@@ -2,7 +2,7 @@ from io import StringIO
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from pydantic import ValidationError as SchemaError
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
@@ -19,10 +19,12 @@ from coffee_backend.schemas.admin import (
     AccountInvitationRead,
     AdminJournalRequest,
     AdminJournalResult,
+    AdminUserCreate,
     AdminUserPage,
     AdminUserRead,
     OptunaLimitsPreview,
     OptunaLimitsUpdate,
+    TemporaryPasswordIssued,
 )
 from coffee_backend.schemas.method_profile import MethodProfileSchema
 from coffee_backend.services.account_admin import AccountAdminService
@@ -48,6 +50,22 @@ def list_users(
         items=[AdminUserRead.model_validate(user) for user in users],
         total=db.scalar(select(func.count()).select_from(User)) or 0,
     )
+
+
+@router.post("/users", status_code=201)
+def create_user(
+    payload: AdminUserCreate, admin: Admin, db: Database, request: Request, response: Response
+) -> TemporaryPasswordIssued:
+    response.headers["Cache-Control"] = "no-store"
+    return AccountAdminService(db).create_user(admin.id, payload, request.app.state.settings)
+
+
+@router.post("/users/{user_id}/reset-password")
+def reset_password(
+    user_id: UUID, admin: Admin, db: Database, request: Request, response: Response
+) -> TemporaryPasswordIssued:
+    response.headers["Cache-Control"] = "no-store"
+    return AccountAdminService(db).reset_password(admin.id, user_id, request.app.state.settings)
 
 
 @router.patch("/users/{user_id}", response_model=AdminUserRead)

@@ -5,7 +5,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 from coffee_backend.schemas.common import TimestampedSchema
-from coffee_backend.schemas.user import UserRead, UserRole
+from coffee_backend.schemas.user import NewPassword, UserRead, UserRole
 
 
 class AccountAccess(BaseModel):
@@ -17,6 +17,20 @@ class AccountAccess(BaseModel):
 
 class AdminUserRead(UserRead):
     is_active: bool
+
+
+class AdminUserCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: EmailStr
+    name: str | None = Field(default=None, max_length=80)
+
+
+class TemporaryPasswordIssued(BaseModel):
+    user_id: UUID
+    email: EmailStr
+    temporary_password: str = Field(repr=False)
+    expires_at: datetime
 
 
 class AdminUserPage(BaseModel):
@@ -39,7 +53,7 @@ class AccountInvitationIssued(AccountInvitationRead):
 
 class AccountInvitationAccept(BaseModel):
     token: str = Field(min_length=32, max_length=128)
-    password: str = Field(min_length=8, max_length=128)
+    password: NewPassword
     name: str | None = Field(default=None, max_length=80)
 
 

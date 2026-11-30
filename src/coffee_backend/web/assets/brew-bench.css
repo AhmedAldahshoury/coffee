@@ -305,6 +305,8 @@ fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .admin-panels { display: grid; gap: 20px; }
 .admin-panels .card { scroll-margin: 18px; }
 .admin-invite { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+#admin-invite-form { margin-top: 18px; }
+#password-setup-cancel { margin-top: 12px; }
 .admin-invite-result { margin-top: 14px; }
 .admin-list { list-style: none; padding: 0; margin: 14px 0 0; }
 .admin-list li {

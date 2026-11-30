@@ -13,7 +13,13 @@ from coffee_backend.core.security import hash_password
 from coffee_backend.db.locks import database_lock
 from coffee_backend.db.models.user import User
 from coffee_backend.db.models.user_invitation import UserInvitation
-from coffee_backend.schemas.admin import AccountAccess, AccountInvitationAccept
+from coffee_backend.schemas.admin import (
+    AccountAccess,
+    AccountInvitationAccept,
+    AdminUserCreate,
+    TemporaryPasswordIssued,
+)
+from coffee_backend.services.user_service import assign_temporary_password
 
 
 class AccountAdminService:
@@ -34,8 +40,71 @@ class AccountAdminService:
 
     def _require_current_admin(self, admin_id: UUID) -> None:
         user = self.db.get(User, admin_id, populate_existing=True)
-        if user is None or not user.is_active or user.role != "admin":
+        if (
+            user is None
+            or not user.is_active
+            or user.role != "admin"
+            or user.temporary_password_expires_at is not None
+        ):
             raise ForbiddenError("Administrator access is required", code="admin_required")
+
+    def _require_unused_email(self, email: str) -> None:
+        registered = self.db.scalar(select(User.id).where(func.lower(User.email) == email.lower()))
+        if registered is not None:
+            raise ConflictError(
+                "An account already uses this email", code="email_already_registered"
+            )
+
+    def _revoke_pending_invitations(self, email: str, now: datetime) -> None:
+        self.db.execute(
+            update(UserInvitation)
+            .where(
+                UserInvitation.email == email.casefold(),
+                UserInvitation.used_at.is_(None),
+                UserInvitation.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        )
+
+    def _issue_credentials(self, user: User, settings: Settings) -> TemporaryPasswordIssued:
+        password, expires_at = assign_temporary_password(user, settings)
+        self.db.flush()
+        return TemporaryPasswordIssued(
+            user_id=user.id, email=user.email, temporary_password=password, expires_at=expires_at
+        )
+
+    def create_user(
+        self, admin_id: UUID, payload: AdminUserCreate, settings: Settings
+    ) -> TemporaryPasswordIssued:
+        with database_lock(self.db, "account-admin", "users"):
+            self._require_current_admin(admin_id)
+            self._require_unused_email(payload.email)
+            user = User(email=payload.email, name=payload.name)
+            self.db.add(user)
+            try:
+                credentials = self._issue_credentials(user, settings)
+                self._revoke_pending_invitations(payload.email, datetime.now(timezone.utc))
+                self.db.commit()
+            except IntegrityError as exc:
+                self.db.rollback()
+                raise ConflictError(
+                    "An account already uses this email", code="email_already_registered"
+                ) from exc
+            return credentials
+
+    def reset_password(
+        self, admin_id: UUID, target_id: UUID, settings: Settings
+    ) -> TemporaryPasswordIssued:
+        if admin_id == target_id:
+            raise ForbiddenError("Change your own password on the Account page", code="self_reset")
+        with database_lock(self.db, "account-admin", "users"):
+            self._require_current_admin(admin_id)
+            user = self.db.get(User, target_id, populate_existing=True)
+            if user is None:
+                raise NotFoundError("User not found", code="user_not_found")
+            credentials = self._issue_credentials(user, settings)
+            self.db.commit()
+            return credentials
 
     def change_access(self, admin_id: UUID, target_id: UUID, access: AccountAccess) -> User:
         with database_lock(self.db, "account-admin", "users"):
@@ -51,7 +120,12 @@ class AccountAdminService:
             if losing_admin:
                 remaining = self.db.scalar(
                     select(User.id)
-                    .where(User.role == "admin", User.is_active.is_(True), User.id != target.id)
+                    .where(
+                        User.role == "admin",
+                        User.is_active.is_(True),
+                        User.id != target.id,
+                        User.temporary_password_expires_at.is_(None),
+                    )
                     .limit(1)
                 )
                 if remaining is None:
@@ -81,24 +155,10 @@ class AccountAdminService:
         email = email.casefold()
         with database_lock(self.db, "account-admin", "users"):
             self._require_current_admin(admin_id)
-            already_registered = self.db.scalar(
-                select(User.id).where(func.lower(User.email) == email)
-            )
-            if already_registered is not None:
-                raise ConflictError(
-                    "An account already uses this email", code="email_already_registered"
-                )
+            self._require_unused_email(email)
             token = token_urlsafe(32)
             now = datetime.now(timezone.utc)
-            self.db.execute(
-                update(UserInvitation)
-                .where(
-                    UserInvitation.email == email,
-                    UserInvitation.used_at.is_(None),
-                    UserInvitation.revoked_at.is_(None),
-                )
-                .values(revoked_at=now)
-            )
+            self._revoke_pending_invitations(email, now)
             invitation = UserInvitation(
                 email=email,
                 token_digest=sha256(token.encode()).hexdigest(),
@@ -131,10 +191,7 @@ class AccountAdminService:
                 raise NotFoundError(
                     "This invitation is invalid or has expired", code="invitation_not_found"
                 )
-            if self.db.scalar(select(User.id).where(func.lower(User.email) == invitation.email)):
-                raise ConflictError(
-                    "An account already uses this email", code="email_already_registered"
-                )
+            self._require_unused_email(invitation.email)
             user = User(
                 email=invitation.email,
                 name=payload.name,

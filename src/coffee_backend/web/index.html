@@ -52,6 +52,19 @@
           <button class="button primary wide" id="auth-submit" type="submit">Sign in</button>
           <p id="auth-switch" class="auth-switch"><span id="auth-question">New to Brew Bench?</span> <button class="text-button" id="auth-mode" type="button">Create account</button></p>
         </form>
+        <form id="password-setup-form" class="card auth-card" hidden>
+          <h2>Set a new password</h2>
+          <p class="muted">Choose a password with at least 8 characters to finish signing in.</p>
+          <div class="form-stack">
+            <label for="setup-password">New password</label>
+            <input id="setup-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+            <label for="setup-confirm">Confirm new password</label>
+            <input id="setup-confirm" type="password" autocomplete="new-password" required>
+          </div>
+          <p id="password-setup-notice" class="notice" role="status" hidden></p>
+          <button class="button primary wide" type="submit">Save password and sign in</button>
+          <button class="text-button" id="password-setup-cancel" type="button">Back to sign in</button>
+        </form>
       </div>
     </section>
 
@@ -71,6 +84,26 @@
           <section id="admin-users" class="card" aria-labelledby="admin-users-heading">
             <h2 id="admin-users-heading">Users</h2>
             <p id="admin-users-notice" class="notice" role="status" hidden></p>
+            <form id="admin-create-user-form" class="form-stack">
+              <div class="form-grid">
+                <label class="field">New account email
+                  <input id="admin-create-email" type="email" maxlength="255" autocomplete="off" required>
+                </label>
+                <label class="field">Display name <span class="label-detail">optional</span>
+                  <input id="admin-create-name" maxlength="80" autocomplete="off">
+                </label>
+              </div>
+              <button type="submit" class="button primary">Create account</button>
+            </form>
+            <div id="admin-password-result" class="form-stack admin-invite-result" hidden>
+              <label id="admin-password-label" for="admin-temporary-password">Temporary password</label>
+              <p id="admin-password-help" class="field-help">Copy it before closing. It expires after 24 hours.</p>
+              <div class="section-actions">
+                <input id="admin-temporary-password" type="text" autocomplete="off" aria-describedby="admin-password-help" readonly>
+                <button id="admin-copy-password" class="button secondary" type="button">Copy password</button>
+                <button id="admin-hide-password" class="text-button" type="button">Done</button>
+              </div>
+            </div>
             <form id="admin-invite-form" class="admin-invite">
               <label class="field">Email address
                 <input id="admin-invite-email" type="email" autocomplete="off" required>
@@ -169,6 +202,19 @@
           <ul id="incoming-invites" class="member-list"></ul>
           <h3>Connected members</h3>
           <ul id="connected-members" class="member-list"></ul>
+        </section>
+        <section class="card" aria-labelledby="account-password-heading">
+          <h2 id="account-password-heading">Change password</h2>
+          <form id="change-password-form" class="form-stack">
+            <label class="field" for="account-current-password">Current password</label>
+            <input id="account-current-password" type="password" autocomplete="current-password" required>
+            <label class="field" for="account-new-password">New password</label>
+            <input id="account-new-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+            <label class="field" for="account-confirm-password">Confirm new password</label>
+            <input id="account-confirm-password" type="password" autocomplete="new-password" required>
+            <p id="account-password-notice" class="notice" role="status" hidden></p>
+            <button type="submit" class="button primary">Change password</button>
+          </form>
         </section>
       </div>
     </section>

@@ -1,4 +1,6 @@
-from sqlalchemy import Boolean, CheckConstraint, Integer, LargeBinary, String, true
+from datetime import datetime
+
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Integer, LargeBinary, String, true
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from coffee_backend.db.base import Base
@@ -15,6 +17,7 @@ class User(Base, UUIDMixin, TimestampMixin):
     role: Mapped[str] = mapped_column(String(10), server_default="member")
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=true())
     session_version: Mapped[int] = mapped_column(Integer, server_default="0")
+    temporary_password_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     profile_photo: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
     beans = relationship("Bean", back_populates="user", cascade="all, delete-orphan")

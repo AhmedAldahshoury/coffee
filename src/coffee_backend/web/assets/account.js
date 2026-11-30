@@ -20,7 +20,7 @@ async function preparePhoto(file) {
   throw new Error("This photo could not be reduced to the profile size. Choose a smaller image.");
 }
 
-export function setupAccountPage({ request, byId, make, notice }) {
+export function setupAccountPage({ request, byId, make, notice, changePassword }) {
   function avatar(profile, path) {
     const name = profile.name ?? profile.email;
     const initials = name.trim().split(/\s+/).slice(0, 2).map((part) => [...part][0]).join("");
@@ -52,14 +52,14 @@ export function setupAccountPage({ request, byId, make, notice }) {
     byId("remove-photo").hidden = !profile.has_photo;
   }
 
-  async function run(button, action, message) {
+  async function run(button, action, message, noticeId = "profile-notice") {
     button.disabled = true;
-    notice("profile-notice", "");
+    notice(noticeId, "");
     try {
       await action();
-      notice("profile-notice", message);
+      notice(noticeId, message);
     } catch (error) {
-      notice("profile-notice", error.message, true);
+      notice(noticeId, error.message, true);
     } finally {
       button.disabled = false;
     }
@@ -109,6 +109,23 @@ export function setupAccountPage({ request, byId, make, notice }) {
     run(event.submitter, async () => {
       showProfile(await request("/account", { method: "PATCH", json: { name } }));
     }, "Display name saved.");
+  });
+
+  byId("change-password-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const newPassword = byId("account-new-password").value;
+    const noticeId = "account-password-notice";
+    if (newPassword !== byId("account-confirm-password").value) {
+      notice(noticeId, "The passwords must match.", true);
+      return;
+    }
+    run(event.submitter, async () => {
+      await changePassword({
+        current_password: byId("account-current-password").value,
+        new_password: newPassword,
+      });
+      event.target.reset();
+    }, "Password changed. Your other sessions were signed out.", noticeId);
   });
 
   byId("photo-form").addEventListener("submit", (event) => {

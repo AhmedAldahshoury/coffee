@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import optuna
 import pytest
@@ -695,3 +695,54 @@ def test_upgrade_adds_admin_rights_and_keeps_one_active_admin(
         assert len(remaining) == 1
         accounts = client.get("/api/v1/admin/users", headers=remaining[0]).json()["items"]
         assert sum(user["role"] == "admin" and user["is_active"] for user in accounts) == 1
+
+
+def test_existing_credentials_survive_temporary_password_upgrade(
+    migrated_url: str, migration_config: Config
+) -> None:
+    from coffee_backend.core.security import create_access_token, hash_password
+
+    command.upgrade(migration_config, "0012_admin_management")
+    settings = Settings(database_url=migrated_url)
+    engine = sa.create_engine(migrated_url)
+    user_id = uuid4()
+    user = {"email": "existing@example.com", "password": "existing-password"}
+    try:
+        with engine.begin() as connection:
+            users = reflect_tables(connection, "users").tables["users"]
+            connection.execute(
+                users.insert().values(
+                    id=user_id,
+                    email=user["email"],
+                    hashed_password=hash_password(user["password"], settings),
+                    role="admin",
+                )
+            )
+        command.upgrade(migration_config, "head")
+
+        original = {"Authorization": f"Bearer {create_access_token(user_id, settings)}"}
+        with TestClient(create_app(settings)) as client:
+            assert client.get("/api/v1/auth/me", headers=original).status_code == 200
+            login = client.post("/api/v1/auth/login", json=user)
+            assert login.status_code == 200 and "access_token" in login.json()
+            response = client.post(
+                "/api/v1/admin/users", headers=original, json={"email": "new@example.com"}
+            )
+            assert response.status_code == 201, response.text
+            created = response.json()
+            temporary = client.post(
+                "/api/v1/auth/login",
+                json={"email": created["email"], "password": created["temporary_password"]},
+            ).json()
+            assert temporary["password_change_required"] is True
+            pending_id = UUID(created["user_id"])
+
+        command.downgrade(migration_config, "0012_admin_management")
+        with engine.connect() as connection:
+            users = reflect_tables(connection, "users").tables["users"]
+            assert connection.scalar(sa.select(users.c.is_active).where(users.c.id == user_id))
+            assert not connection.scalar(
+                sa.select(users.c.is_active).where(users.c.id == pending_id)
+            )
+    finally:
+        engine.dispose()

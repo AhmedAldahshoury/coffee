@@ -19,6 +19,7 @@ const controls = {
 const STORAGE_PREFIX = "brew-bench:";
 let invitationToken = window.location.pathname === "/join" ? window.location.hash.slice(1) : "";
 let publicRegistration = true;
+let passwordSetupToken = null;
 const VARIANT_NAMES = {
   aeropress_standard: "AeroPress Standard",
   aeropress_inverted: "AeroPress Inverted",
@@ -122,9 +123,10 @@ class RequestError extends Error {
   }
 }
 
-async function request(path, { json, form, method, idempotencyKey, image = false, auth = true } = {}) {
+async function request(path, { json, form, method, idempotencyKey, image = false, auth = true, authToken } = {}) {
   const headers = { Accept: "application/json" };
-  if (auth && state.token) headers.Authorization = `Bearer ${state.token}`;
+  const bearer = authToken ?? (auth ? state.token : null);
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
   if (json !== undefined) headers["Content-Type"] = "application/json";
   if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   let response;
@@ -146,14 +148,29 @@ async function request(path, { json, form, method, idempotencyKey, image = false
     body = null;
   }
   if (!response.ok) {
-    if (response.status === 401 && auth && state.token) endSession("Your session expired. Sign in to continue.");
+    if (response.status === 401 && auth && bearer && state.token === bearer) {
+      const message = "Your session expired. Sign in to continue.";
+      endSession(message);
+      throw new RequestError(response.status, message, body?.code);
+    }
     const fallback = response.status >= 500 ? "The server could not finish this request. Try again." : "The request could not be completed.";
     throw new RequestError(response.status, errorMessage(body, fallback), body?.code);
   }
   return body;
 }
 
-const loadAccountPage = setupAccountPage({ request, byId, make, notice });
+function setSessionToken(token) {
+  state.token = token;
+  writeStorage(sessionStorage, "token", token);
+}
+
+async function changePassword(payload) {
+  const current = state.token;
+  const response = await request("/auth/change-password", { json: payload });
+  if (state.token === current) setSessionToken(response.access_token);
+}
+
+const loadAccountPage = setupAccountPage({ request, byId, make, notice, changePassword });
 const adminPage = setupAdminPage({
   request, byId, make, notice, variantName, parameterLabels: PARAMETER_LABELS,
 });
@@ -295,7 +312,7 @@ function resetResult() {
 }
 
 function endSession(message = "") {
-  state.token = null;
+  setSessionToken(null);
   state.user = null;
   state.draft = null;
   state.best = null;
@@ -303,7 +320,6 @@ function endSession(message = "") {
   state.sharedRevision++;
   state.sharedPage = 0;
   state.sharedBrews = [];
-  writeStorage(sessionStorage, "token", null);
   byId("account").hidden = true;
   byId("workspace").hidden = true;
   byId("account-page").hidden = true;
@@ -312,11 +328,56 @@ function endSession(message = "") {
   adminPage.reset();
   byId("welcome").hidden = false;
   byId("password").value = "";
+  byId("change-password-form").reset();
+  notice("account-password-notice", "");
+  showPasswordSetup(null);
   byId("locks").open = false;
   resetResult();
   setAuthMode("login");
   notice("auth-notice", message, Boolean(message));
   byId("email").focus();
+}
+
+function showPasswordSetup(token) {
+  passwordSetupToken = token;
+  byId("password-setup-form").reset();
+  byId("password-setup-form").hidden = !token;
+  byId("auth-form").hidden = Boolean(token);
+  notice("password-setup-notice", "");
+  if (token) byId("setup-password").focus();
+}
+
+async function completePasswordSetup(event) {
+  event.preventDefault();
+  const token = passwordSetupToken;
+  if (!token) return;
+  const newPassword = byId("setup-password").value;
+  if (newPassword !== byId("setup-confirm").value) {
+    notice("password-setup-notice", "The passwords must match.", true);
+    return;
+  }
+  event.submitter.disabled = true;
+  byId("password-setup-cancel").disabled = true;
+  notice("password-setup-notice", "Saving your password…");
+  try {
+    const completed = await request("/auth/complete-password-setup", {
+      auth: false, authToken: token, json: { new_password: newPassword },
+    });
+    showPasswordSetup(null);
+    setSessionToken(completed.access_token);
+    await openWorkspace();
+  } catch (error) {
+    if (error.status === 401 || error.status === 409) {
+      showPasswordSetup(null);
+      notice("auth-notice", "Sign in again. If your temporary password has expired, ask an admin for a new one.", true);
+      byId("password").focus();
+    } else {
+      notice(passwordSetupToken ? "password-setup-notice" : "auth-notice", error.message, true);
+    }
+  } finally {
+    event.submitter.disabled = false;
+    byId("password-setup-cancel").disabled = false;
+  }
 }
 
 function setAuthMode(mode) {
@@ -363,9 +424,15 @@ async function signIn(event) {
       setAuthMode("login");
     }
     const login = await request("/auth/login", { json: credentials, auth: false });
-    state.token = login.access_token;
-    writeStorage(sessionStorage, "token", state.token);
     byId("password").value = "";
+    if (login.password_change_required) {
+      setSessionToken(null);
+      setAuthMode("login");
+      notice("auth-notice", "");
+      showPasswordSetup(login.password_setup_token);
+      return;
+    }
+    setSessionToken(login.access_token);
     await openWorkspace();
   } catch (error) {
     notice("auth-notice", error.message, true);
@@ -1180,6 +1247,11 @@ async function createAsset(event) {
 }
 
 byId("auth-form").addEventListener("submit", signIn);
+byId("password-setup-form").addEventListener("submit", completePasswordSetup);
+byId("password-setup-cancel").addEventListener("click", () => {
+  showPasswordSetup(null);
+  byId("password").focus();
+});
 byId("auth-mode").addEventListener("click", () => {
   setAuthMode(state.authMode === "login" ? "register" : "login");
   notice("auth-notice", "");
