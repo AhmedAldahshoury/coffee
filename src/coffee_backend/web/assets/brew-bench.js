@@ -123,8 +123,8 @@ class RequestError extends Error {
   }
 }
 
-async function request(path, { json, form, method, idempotencyKey, image = false, auth = true, authToken } = {}) {
-  const headers = { Accept: "application/json" };
+async function request(path, { json, form, method, idempotencyKey, blob = false, auth = true, authToken } = {}) {
+  const headers = { Accept: blob ? "*/*" : "application/json" };
   const bearer = authToken ?? (auth ? state.token : null);
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
   if (json !== undefined) headers["Content-Type"] = "application/json";
@@ -140,7 +140,7 @@ async function request(path, { json, form, method, idempotencyKey, image = false
   } catch {
     throw new RequestError(0, "The server could not be reached. Check your connection and try again.");
   }
-  if (image && response.ok) return response.blob();
+  if (blob && response.ok) return response.blob();
   let body;
   try {
     body = await response.json();

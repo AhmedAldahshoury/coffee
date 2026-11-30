@@ -61,6 +61,11 @@ Under **CSV import**, choose a brew owner, select the AeroPress journal, and map
 rating columns directly to accounts. Preview the results before
 importing. Unmapped scores remain named guest ratings in the owner's history.
 
+Open **Admin → CSV export** to download `brews.csv` with one row per saved
+brew across all accounts, including failed and unscored brews. Common recipe settings
+have their own columns. Full recipe settings, individual member scores, and guest
+ratings are preserved in JSON columns.
+
 ## Guided API workflow
 
 All paths below are relative to `/api/v1`. Private endpoints accept `Authorization: Bearer <access_token>`.

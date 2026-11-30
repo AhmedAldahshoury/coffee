@@ -79,6 +79,7 @@
           <a href="#admin-users">Users</a>
           <a href="#admin-optuna">Optuna settings</a>
           <a href="#admin-import">CSV import</a>
+          <a href="#admin-export">CSV export</a>
         </nav>
         <div class="admin-panels">
           <section id="admin-users" class="card" aria-labelledby="admin-users-heading">
@@ -159,6 +160,12 @@
                 <button id="admin-apply-csv" type="button" class="button primary" disabled>Import brews</button>
               </div>
             </form>
+          </section>
+          <section id="admin-export" class="card" aria-labelledby="admin-export-heading">
+            <h2 id="admin-export-heading">Export brews</h2>
+            <p class="muted">Download the saved brew history for all accounts.</p>
+            <button id="admin-export-csv" type="button" class="button primary">Download brews CSV</button>
+            <p id="admin-export-notice" class="notice" role="status" hidden></p>
           </section>
         </div>
       </div>

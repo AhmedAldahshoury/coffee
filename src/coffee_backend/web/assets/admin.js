@@ -418,6 +418,25 @@ export function setupAdminPage({ request, byId, make, notice, variantName, param
     button.disabled = !importPreview;
   });
 
+  byId("admin-export-csv").addEventListener("click", (event) => {
+    const revision = loadRevision;
+    const noticeId = "admin-export-notice";
+    run(event.currentTarget, noticeId, async () => {
+      notice(noticeId, "Preparing brew history…");
+      const csv = await request("/admin/journal/export", { blob: true });
+      if (revision !== loadRevision) return;
+      const url = URL.createObjectURL(csv);
+      const link = make("a");
+      link.href = url;
+      link.download = "brews.csv";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      notice(noticeId, "Download started.");
+    });
+  });
+
   return {
     async open(user) {
       viewer = user;
@@ -450,6 +469,7 @@ export function setupAdminPage({ request, byId, make, notice, variantName, param
       byId("admin-preview-csv").disabled = true;
       invalidateImport();
       invalidateRanges();
+      notice("admin-export-notice", "");
     },
   };
 }

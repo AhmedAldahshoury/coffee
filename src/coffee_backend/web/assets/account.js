@@ -29,7 +29,7 @@ export function setupAccountPage({ request, byId, make, notice, changePassword }
     placeholder.setAttribute("aria-hidden", "true");
     holder.append(placeholder);
     if (profile.has_photo) {
-      request(path, { image: true }).then((photo) => {
+      request(path, { blob: true }).then((photo) => {
         if (!holder.isConnected) return;
         const img = make("img", "profile-avatar");
         img.alt = "";

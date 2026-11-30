@@ -3,6 +3,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError as SchemaError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -28,6 +29,7 @@ from coffee_backend.schemas.admin import (
 from coffee_backend.schemas.method_profile import MethodProfileSchema
 from coffee_backend.services.account_admin import AccountAdminService
 from coffee_backend.services.aeropress_journal import import_journal_for_owner, inspect_journal
+from coffee_backend.services.brew_history_export import stream_brew_history_csv
 from coffee_backend.services.optuna_settings import OptunaSettingsService
 from coffee_backend.services.shared_brews import tasting_accounts
 
@@ -120,6 +122,18 @@ def _csv_stream(file: UploadFile) -> StringIO:
     if len(raw) > CSV_LIMIT:
         raise ValidationError("Choose a CSV file up to 1 MiB", code="csv_file_too_large")
     return StringIO(raw.decode("utf-8-sig"), newline="")
+
+
+@router.get("/journal/export", response_class=StreamingResponse)
+def export_brew_history(request: Request) -> StreamingResponse:
+    return StreamingResponse(
+        stream_brew_history_csv(request.app.state.db_sessionmaker),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": 'attachment; filename="brews.csv"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/journal/owners/{owner_id}/tasters", response_model=list[AdminUserRead])

@@ -405,3 +405,120 @@ def test_admin_tasters_include_new_accounts_without_a_connection(client, test_se
     assert tasters(admin) == {host_id, owner_id}
     assert tasters(member) == {owner_id}
     assert client.post(suggestion, headers=admin, json=context).status_code == 404
+
+
+def test_admin_can_download_all_brews_and_individual_scores(client, test_settings):
+    import csv
+    from datetime import timedelta
+    from io import StringIO
+    from uuid import UUID
+
+    from coffee_backend.db.models.bean import Bean
+    from coffee_backend.db.models.brew import Brew
+    from coffee_backend.db.models.brew_participation import BrewParticipation
+    from coffee_backend.db.models.enums import BrewStatus
+    from coffee_backend.db.models.equipment import Equipment
+
+    owner_id, admin = register(client, "host@example.com")
+    guest_id, guest = register(client, "david@example.com")
+    url = f"{JOURNAL}/export"
+    with get_cli_db_session(test_settings) as db:
+        AccountAdminService(db).promote("host@example.com")
+
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers=guest).status_code == 403
+    empty = client.get(url, headers=admin)
+    assert empty.status_code == 200, empty.text
+    header_only = csv.DictReader(StringIO(empty.content.decode("utf-8-sig")))
+    assert header_only.fieldnames and "member_scores" in header_only.fieldnames
+    assert list(header_only) == []
+
+    owner, taster = UUID(owner_id), UUID(guest_id)
+    started = datetime(2024, 1, 1, 12, tzinfo=timezone.utc)
+    original = {"dose_g": 11.5, "plunge_s": 75, "grind_step": 55, "legacy_extra": "✓"}
+    comments = 'Röstung, "citrus"\nSecond line'
+    with get_cli_db_session(test_settings) as db:
+        bean = Bean(user_id=owner, name="=Fancy Coffee", roaster="Rösterei")
+        equipment = Equipment(
+            user_id=owner, method="aeropress", grinder_model="Timemore", details={"name": "Main"}
+        )
+        shared = Brew(
+            user_id=owner,
+            bean=bean,
+            equipment=equipment,
+            method="aeropress",
+            variant_id="aeropress_inverted",
+            profile_version=1,
+            parameters=original,
+            brewed_at=started,
+            comments=comments,
+            tags=["one", "two"],
+            extra_data={"anti_static_water": 0.4},
+            taster_scores={"Guest": 6.5},
+            participations=[
+                BrewParticipation(user_id=owner, score=8),
+                BrewParticipation(user_id=taster, score=9),
+            ],
+        )
+        own = Brew(
+            user_id=taster,
+            method="v60",
+            variant_id="v60_default",
+            brewed_at=started + timedelta(days=1),
+            parameters={"ratio": 16},
+            score=0,
+        )
+        failed = Brew(
+            user_id=owner,
+            method="aeropress",
+            variant_id="aeropress_inverted",
+            brewed_at=started + timedelta(days=2),
+            parameters={},
+            comments="  =unsafe()",
+            status=BrewStatus.FAILED,
+            participations=[BrewParticipation(user_id=taster, score=None)],
+        )
+        db.add_all([shared, own, failed])
+        for index in range(260):
+            db.add(
+                Brew(
+                    user_id=taster,
+                    method="aeropress",
+                    variant_id="aeropress_standard",
+                    parameters={"grind_size": index + 1},
+                    brewed_at=started + timedelta(days=index + 3),
+                )
+            )
+        db.commit()
+        expected_order = [str(brew.id) for brew in (shared, own, failed)]
+
+    response = client.get(url, headers=admin)
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/csv")
+    assert response.headers["content-disposition"] == 'attachment; filename="brews.csv"'
+    assert response.headers["cache-control"] == "no-store"
+    rows = list(csv.DictReader(StringIO(response.content.decode("utf-8-sig"))))
+    assert len(rows) == 263
+    assert [row["id"] for row in rows[:3]] == expected_order
+    shared_row, own_row, failed_row = rows[:3]
+    assert shared_row["user_id"] == owner_id and shared_row["brewer_email"] == "host@example.com"
+    assert shared_row["brewed_at"].startswith("2024-01-01T12:00")
+    assert shared_row["bean_name"].startswith("'")
+    assert shared_row["grinder_model"] == "Timemore" and shared_row["bean_roaster"] == "Rösterei"
+    assert shared_row["dose_g"] == "11.5" and shared_row["plunge_s"] == "75"
+    assert shared_row["comments"] == comments
+    assert json.loads(shared_row["parameters"]) == original
+    assert json.loads(shared_row["taster_scores"]) == {"Guest": 6.5}
+    assert json.loads(shared_row["member_scores"]) == {
+        owner_id: {"name": None, "email": "host@example.com", "score": 8},
+        guest_id: {"name": None, "email": "david@example.com", "score": 9},
+    }
+    assert json.loads(shared_row["tags"]) == ["one", "two"]
+    assert json.loads(shared_row["extra_data"]) == {"anti_static_water": 0.4}
+    assert own_row["user_id"] == guest_id and float(own_row["score"]) == 0
+    assert failed_row["status"] == "failed" and failed_row["score"] == ""
+    assert failed_row["comments"].startswith("'")
+    assert json.loads(failed_row["member_scores"])[guest_id]["score"] is None
+    assert all(row["score"] == "" for row in rows[3:])
+    assert json.loads(rows[-1]["parameters"]) == {"grind_size": 260}
+    assert "hashed_password" not in response.text and "session_version" not in response.text
